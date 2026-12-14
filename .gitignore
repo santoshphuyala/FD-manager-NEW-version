@@ -14,3 +14,13 @@ Thumbs.db
 !.env.example
 .npm/
 .eslintcache
+
+# Android test wrapper build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/app/src/main/assets/index.html
+*.iml
+*.apk

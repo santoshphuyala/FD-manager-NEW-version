@@ -71,7 +71,9 @@ CI runs `npm run verify` on pushes and pull requests via `.github/workflows/ci.y
 
 `FD-Manager-1.4.0-tauri.msi` is a legacy, **unsigned and unverified** WiX/MSI artifact. Its SHA-256 is recorded in `SHA256SUMS.txt`; no Tauri source, signing certificate, reproducible build recipe or Android APK source was present for that artifact. Treat it as untrusted unless you can independently verify it.
 
-`desktop/` now contains a minimal Tauri 2 source scaffold (`Cargo.toml`, `tauri.conf.json`, Rust entry points, capability file, icons and `build.sh`) that bundles the generated `index.html`. See `desktop/README.md` for its build steps and limitations. It is **not** yet CI-built or signed. The Android bridge at the end of `src/app.js` remains for an existing WebView shell, but no APK build source is tracked.
+`desktop/` now contains a minimal Tauri 2 source scaffold (`Cargo.toml`, `tauri.conf.json`, Rust entry points, capability file, icons and `build.sh`) that bundles the generated `index.html`. See `desktop/README.md` for its build steps and limitations. It is **not** yet CI-built or signed.
+
+For device testing, `android/` contains a minimal offline WebView shell that implements the optional `AndroidHost` bridge at the end of `src/app.js`. `.github/workflows/android-apk.yml` builds a debug-signed APK as a GitHub Actions artifact; no APK binary is committed. See `android/README.md` for local build and `adb install -r FD-Manager-1.5.0-debug.apk` instructions. The wrapper serves the generated `index.html` from a secure local HTTPS origin, intercepts all requests from app assets and blocks external navigation. It is a test build only, not a release-signed APK.
 
 ## Contributing
 

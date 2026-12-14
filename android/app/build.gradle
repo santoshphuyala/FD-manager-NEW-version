@@ -1,0 +1,41 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace "np.fdmanager.test"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "np.fdmanager.test"
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName "1.5.0-debug"
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+def copyWebApp = tasks.register("copyWebApp", Copy) {
+    from("$rootDir/../index.html")
+    into("$projectDir/src/main/assets")
+    rename { "index.html" }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(copyWebApp)
+}

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — Android debug APK for testing
+
+### Added
+
+- `android/`: a minimal offline WebView wrapper that serves the generated `index.html` from `https://fd-manager.local/`, implements the existing `AndroidHost` bridge, blocks external requests, saves exports to Downloads and routes print jobs to Android's print service.
+- `.github/workflows/android-apk.yml`: builds `FD-Manager-1.5.0-debug.apk` and its SHA-256 as a GitHub Actions artifact on relevant pushes or manual dispatch. The APK binary is not committed.
+- `android/README.md`: local build, install and testing notes; updated README, contributing, bug-report and desktop documentation.
+
+### Notes
+
+- The APK is debug-signed for testing only, requires Android 7.0 (API 24) or later, and is not a release artifact.
+- No browser or device automation was added; manual WebView smoke testing remains in `BUG-REPORT.md`.
+- `npm run verify` still passes with 20 static checks and 42 Node tests; the existing check now also requires the Android source and workflow.
+
 ## 1.5.0 — 2026-12-14 (financial calculator hub)
 
 All four phases of `docs/FINANCIAL-CALCULATOR-ROADMAP.md` are implemented. The app remains one offline HTML file with no runtime dependencies.

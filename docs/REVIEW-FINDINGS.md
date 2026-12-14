@@ -23,6 +23,7 @@ Source review: 2026-12-14. The original ranked findings were all accepted for re
 
 - Node VM tests exercise pure logic, storage commit/fallback and sanitisation helpers. They do **not** simulate a full browser rendering or the prior claim of ~300 UI interactions.
 - No Chromium/Firefox binary is available in this environment or CI; manual UI smoke tests must be recorded separately in `BUG-REPORT.md`.
+- The Android WebView wrapper is built into a debug APK in CI, but no device automation verifies the WebView UI.
 - The desktop scaffold is not CI-built, signed, or proven to reproduce the legacy MSI byte-for-byte.
 
 ## Post-review calculator expansion (all four phases)

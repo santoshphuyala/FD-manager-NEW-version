@@ -41,5 +41,5 @@ On Windows, `cargo tauri build` produces an MSI under `desktop/target/release/bu
 
 - Not CI-built, not signed, not notarised.
 - The legacy MSI's exact WiX template, WebView2 bootstrap behaviour and build environment are unknown, so output will not match byte-for-byte.
-- No Android APK source is tracked. `src/app.js` still contains an optional `AndroidHost` bridge for an existing WebView shell, but this repository cannot build that APK.
+- The Android test wrapper is separate: see `../android/README.md` and `../.github/workflows/android-apk.yml`. It produces a debug APK artifact, not a release-signed APK, and the desktop scaffold does not produce Android builds.
 - No debug keystore or credential is included. Do not commit signing material.
