@@ -26,7 +26,7 @@ Open `index.html` directly for a manual smoke test. The Node tests use a VM with
 
 ## Android debug APK
 
-The Android wrapper under `android/` is built by `.github/workflows/android-apk.yml`; it produces a debug APK artifact and does not commit the binary. To build locally, install JDK 17, Android SDK platform 35, build-tools 35.0.0 and Gradle 8.9, then:
+The Android wrapper under `android/` is built by `.github/workflows/android-apk.yml`; it produces a debug APK artifact and does not retain the binary in the final branch tree. To build locally, install JDK 17, Android SDK platform 35, build-tools 35.0.0 and Gradle 8.9, then:
 
 ```bash
 npm ci

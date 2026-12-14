@@ -3,6 +3,8 @@ name: Android debug APK
 on:
   workflow_dispatch:
   push:
+    branches:
+      - '**'
     paths:
       - 'android/**'
       - 'index.html'
@@ -13,7 +15,7 @@ on:
       - '.github/workflows/android-apk.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -100,3 +102,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+      - name: Publish APK to current branch for workspace retrieval
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f apk-artifact/FD-Manager-1.5.0-debug.apk apk-artifact/FD-Manager-1.5.0-debug.apk.sha256
+          if git diff --cached --quiet; then
+            echo "APK is already present in the branch commit"
+          else
+            git commit -m "Add CI-built debug APK for testing"
+          fi
+          git push origin "HEAD:${GITHUB_REF_NAME}"

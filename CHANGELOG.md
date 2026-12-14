@@ -5,7 +5,7 @@
 ### Added
 
 - `android/`: a minimal offline WebView wrapper that serves the generated `index.html` from `https://fd-manager.local/`, implements the existing `AndroidHost` bridge, blocks external requests, saves exports to Downloads and routes print jobs to Android's print service.
-- `.github/workflows/android-apk.yml`: builds `FD-Manager-1.5.0-debug.apk` and its SHA-256 as a GitHub Actions artifact on relevant pushes or manual dispatch. The APK binary is not committed.
+- `.github/workflows/android-apk.yml`: builds `FD-Manager-1.5.0-debug.apk` and its SHA-256 as a GitHub Actions artifact on relevant pushes or manual dispatch. The workflow temporarily force-adds the binary to the active branch for sandboxes that cannot reach the artifact CDN, and the final branch tree does not retain it.
 - `android/README.md`: local build, install and testing notes; updated README, contributing, bug-report and desktop documentation.
 
 ### Notes

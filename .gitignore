@@ -24,3 +24,6 @@ android/.idea/
 android/app/src/main/assets/index.html
 *.iml
 *.apk
+
+# CI APK transfer directory
+apk-artifact/
