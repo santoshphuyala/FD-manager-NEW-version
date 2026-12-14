@@ -1,0 +1,16 @@
+# Dependencies / build output
+node_modules/
+dist/
+target/
+desktop/frontend/index.html
+desktop/gen/
+*.log
+.DS_Store
+Thumbs.db
+
+# Local tooling
+.env
+.env.*
+!.env.example
+.npm/
+.eslintcache
