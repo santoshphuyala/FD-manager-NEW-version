@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-14
 **Reviewed artifact:** `index.html` generated from `src/` by `scripts/build.js`
-**Scope:** source review, logic tests, static checks and repository hygiene for the change set proposed in this pull request.
+**Scope:** source review, logic tests, static checks, repository hygiene and the complete four-phase financial calculator expansion on the current branch.
 
 > This report supersedes the 2026-12-10 report. That report reviewed a differently named standalone HTML file, claimed ~300 UI interactions with no JS exceptions, listed untracked Android/Windows deliverables, and documented debug keystore credentials. None of those claims or artifacts are relied on here.
 
@@ -20,15 +20,16 @@ The most important corrections:
 6. 467 lines of shadowed duplicate function definitions were removed from the monolith.
 7. CSV/ICS injection guards, tax/reconciliation constants, import/form validation, profile-map preview and restore mode selection were corrected.
 8. Tests, CI, README, LICENSE, build docs, `.gitignore`, `.gitattributes`, a refreshed bug report and a Tauri 2 source scaffold/checksum for the legacy MSI were added.
+9. A four-tab calculator hub with pure EMI, RD/SIP and goal-planning engines, a BS/AD date adapter, saved scenarios, v3 backup support, accessibility/mobile polish and a 1.5.0 version bump were added; the original FD interest calculator is preserved as a tab.
 
 See `docs/REVIEW-FINDINGS.md` for the full finding-to-fix map.
 
 ## Verification performed
 
-- `node --check src/app.js` — JavaScript syntax OK.
-- `npm run build` — regenerated `index.html` (648,587 bytes) and recomputed the CSP script hash.
-- `npm run check` — all 14 static checks passed: generated file matches `src/`, CSP hashes/directives, no duplicate top-level declarations, no dynamic code/network calls, finance/copy invariants, security helpers, storage/atomic-write invariants, required docs/tooling, MSI checksum and a non-stale bug report.
-- `npm test` — 21/21 Node `node:test` assertions passed across `tests/finance.test.js`, `tests/security.test.js` and `tests/storage.test.js`. These exercise finance maths, date handling, sanitisation/export injection guards, PIN KDF/lockout and atomic/fallback storage using a VM with fake browser globals.
+- `node --check src/app.js` and `node --check src/finance-calculators.js` — JavaScript syntax OK.
+- `npm run build` — regenerated `index.html` (741,566 bytes) and recomputed the CSP script hash over the combined calculator engine + app script.
+- `npm run check` — all 20 static checks passed, including the original 14 plus calculator engine/hub, scenario sanitisation/backup/clear-all, safe EMI CSV/print/scenario wiring, RD/SIP and goal engines, all-ready tabs, and accessibility/export checks.
+- `npm test` — 42/42 Node `node:test` assertions passed across `tests/finance.test.js`, `tests/security.test.js`, `tests/storage.test.js`, `tests/finance-calculators.test.js` and `tests/calculator-storage.test.js`. These cover the original finance/security/storage behaviour plus EMI, RD/SIP and goal maths, inverse goal solvers, BS/AD date helpers, typed scenarios for all four tools, atomic persistence, fallback reload, v2 compatibility and v3 backup round trips.
 - `npm run verify` — build + static checks + tests all passed on 2026-12-14 with Node v22.22.3. The same command runs in `.github/workflows/ci.yml` on pushes and pull requests.
 
 No browser automation was run. No browser automation is available in this environment or CI. The prior ~300-interaction/no-exception claim is **not** carried forward; manual UI smoke tests in a real browser should be recorded separately before any release.
@@ -40,13 +41,14 @@ No browser automation was run. No browser automation is available in this enviro
 - `FD-Manager-1.4.0-tauri.msi` is an unsigned legacy WiX/MSI artifact. `SHA256SUMS.txt` records its digest, but no signature, original build recipe or reproducible source was available. Treat it as unverified.
 - `desktop/` is a Tauri 2 source scaffold, not a signed release and not CI-built. It bundles the generated `index.html`; see `desktop/README.md`.
 - The Android bridge in `src/app.js` remains for an existing WebView shell, but no APK build source or APK artifact is tracked.
+- The calculator hub has four working tabs: FD interest (BS-only) and Loan / EMI, RD / SIP and Goal planner (BS or AD). Scenarios for unknown future tools are ignored on restore. Calculator results are estimates, not bank quotes; goal outputs are gross planning estimates with no TDS applied.
 - Tax defaults (6% individual / 15% organisation) and `RECON_TOL` (30 days) are configuration defaults, not legal advice; banks may use different interest-day conventions. Verify with the bank before financial decisions.
 - No open-source license is granted; see `LICENSE`.
 
 ## Release checklist
 
 - [x] Run `npm run verify` from a clean checkout (passed 2026-12-14).
-- [ ] Open the generated `index.html` in a real browser and smoke-test: add/edit FD, quick entry, backup/restore, CSV/XLSX/ICS/PDF export, PIN set/unlock, Settings storage indicator, import preview and profile mapping.
-- [ ] Confirm IndexedDB persistence across reload; simulate a blocked IndexedDB and confirm the localStorage fallback warning.
+- [ ] Open the generated `index.html` in a real browser and smoke-test: add/edit FD, quick entry, backup/restore, CSV/XLSX/ICS/PDF export, PIN set/unlock, Settings storage indicator, import preview and profile mapping; switch all four calculator tabs, change BS↔AD on EMI/RD-SIP/Goal, exercise RD/SIP date-driven mode and goal solve-for modes, save/load/rename/duplicate/delete scenarios and export CSV/print views for EMI, RD/SIP and Goal planner.
+- [ ] Confirm IndexedDB persistence across reload; simulate a blocked IndexedDB and confirm the localStorage fallback warning; round-trip v2 and v3 backups, including merge/replace and scenarios for all four calculator tools.
 - [ ] Record manual UI results here with browser and OS versions.
 - [ ] Independently verify or replace the legacy MSI before distributing it.

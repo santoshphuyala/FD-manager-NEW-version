@@ -10,9 +10,11 @@ const { buildHtml, root } = require('./build.js');
 
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 const exists = name => fs.existsSync(path.join(root, name));
-const js = read('src/app.js');
+const build = buildHtml();
+const js = build.js;
 const html = read('index.html');
 const template = read('src/index.template.html');
+const css = read('src/app.css');
 
 function check(name, fn) {
   fn();
@@ -20,16 +22,15 @@ function check(name, fn) {
 }
 
 check('generated index.html matches src/ exactly', () => {
-  assert.equal(html, buildHtml().html, 'run `npm run build` after editing src/');
+  assert.equal(html, build.html, 'run `npm run build` after editing src/');
 });
 
 check('CSP hashes match the inlined script and inline event handlers', () => {
-  const built = buildHtml();
   const meta = /<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html);
   assert.ok(meta, 'CSP meta tag is missing');
   const csp = meta[1];
-  assert.ok(csp.includes(`'sha256-${built.scriptHash}'`));
-  assert.ok(csp.includes(`'sha256-${built.handlerHash}'`));
+  assert.ok(csp.includes(`'sha256-${build.scriptHash}'`));
+  assert.ok(csp.includes(`'sha256-${build.handlerHash}'`));
   assert.ok(csp.includes("'unsafe-hashes'"));
   const scriptSrc = /script-src ([^;]+)/.exec(csp);
   assert.ok(scriptSrc, 'script-src directive is missing');
@@ -38,8 +39,8 @@ check('CSP hashes match the inlined script and inline event handlers', () => {
   for (const directive of ["connect-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"]) {
     assert.ok(csp.includes(directive), `missing CSP directive: ${directive}`);
   }
-  assert.equal(built.handlers.length, 1);
-  assert.equal(built.handlers[0], 'event.stopPropagation()');
+  assert.equal(build.handlers.length, 1);
+  assert.equal(build.handlers[0], 'event.stopPropagation()');
 });
 
 check('single inline script/style and no external code', () => {
@@ -143,19 +144,23 @@ check('import, restore and form validation are wired up', () => {
 check('required docs, tooling and desktop provenance files exist', () => {
   for (const name of [
     'README.md', 'LICENSE', 'BUG-REPORT.md', 'CHANGELOG.md', 'CONTRIBUTING.md',
-    'docs/REVIEW-FINDINGS.md', 'package.json', 'package-lock.json',
+    'docs/REVIEW-FINDINGS.md', 'docs/FINANCIAL-CALCULATOR-ROADMAP.md',
+    'package.json', 'package-lock.json',
     '.gitignore', '.gitattributes', 'SHA256SUMS.txt', '.github/workflows/ci.yml',
-    'src/app.js', 'src/app.css', 'src/index.template.html',
+    'src/app.js', 'src/app.css', 'src/finance-calculators.js', 'src/index.template.html',
     'desktop/README.md', 'desktop/Cargo.toml', 'desktop/tauri.conf.json',
     'desktop/build.rs', 'desktop/build.sh', 'desktop/src/main.rs',
     'desktop/src/lib.rs', 'desktop/capabilities/default.json',
     'desktop/icons/icon.ico', 'desktop/icons/32x32.png',
     'desktop/icons/128x128.png', 'desktop/icons/128x128@2x.png',
     'scripts/build.js', 'scripts/check.js', 'tests/helpers/load-app.js',
-    'tests/finance.test.js', 'tests/security.test.js', 'tests/storage.test.js'
+    'tests/finance.test.js', 'tests/security.test.js', 'tests/storage.test.js',
+    'tests/finance-calculators.test.js', 'tests/calculator-storage.test.js'
   ]) assert.ok(exists(name), `missing ${name}`);
   const pkg = JSON.parse(read('package.json'));
   for (const script of ['build', 'check', 'test', 'verify']) assert.ok(pkg.scripts[script], `missing npm script ${script}`);
+  assert.equal(pkg.version, '1.5.0', 'package version should be 1.5.0');
+  assert.equal(JSON.parse(read('package-lock.json')).version, '1.5.0', 'lockfile version should be 1.5.0');
   assert.ok(read('.gitattributes').includes('*.msi binary'));
   const ci = read('.github/workflows/ci.yml');
   assert.ok(ci.includes('npm run verify'));
@@ -180,6 +185,85 @@ check('bug report is current and does not repeat disproven claims', () => {
   assert.ok(!report.includes('fdmanager\n'), 'debug keystore credential must not be documented');
   assert.ok(!/password[^\n]*fdmanager/i.test(report));
   assert.ok(report.includes('No browser automation'));
+});
+
+
+check('calculator engine, hub and BS/AD date adapter are wired up', () => {
+  assert.ok(js.includes('const FINANCE_CALC = (() => {'));
+  assert.ok(js.includes('function emiSchedule(input)'));
+  assert.ok(js.includes('const CALCULATOR_DEFS = ['));
+  assert.ok(js.includes('function renderCalculator(view) {'));
+  assert.ok(js.includes('function renderFdInterestCalculator(container, def) {'));
+  assert.ok(js.includes('function renderEmiCalculator(container, def) {'));
+  assert.ok(js.includes('function parseCalendarDate(value, calendar) {'));
+  assert.ok(js.includes('function addCalendarMonths(value, months, calendar) {'));
+  assert.ok(js.includes('function buildEmiDueDates(start, calendar, periods, periodsPerYear, timing) {'));
+  assert.ok(js.includes('FINANCE_CALC.emiSchedule({'));
+});
+
+check('calculator scenarios are sanitised, backed up and cleared atomically', () => {
+  assert.ok(js.includes('function sanitizeCalcScenarios(arr, max = 100) {'));
+  assert.ok(js.includes('calcScenarios: S.calcScenarios || []'));
+  assert.ok(js.includes('appVersion: 3'));
+  assert.ok(js.includes('sanitizeCalcScenarios(await Store.kvGet("calcScenarios", []) || [])'));
+  assert.ok(js.includes('if (d && d.app === "FD Manager" && Array.isArray(d.calcScenarios)) return true;'));
+  assert.ok(js.includes('key: "calcScenarios"'));
+  assert.ok(js.includes('next.calcScenarios = value;'));
+  assert.ok(js.includes('S.calcScenarios = [];'));
+});
+
+check('EMI calculator uses safe CSV, print and scenario actions', () => {
+  assert.ok(js.includes('downloadCsvText(toCSV(csvRows), `emi-schedule-'));
+  assert.ok(js.includes('printHtml(L3("कर्जा / ईएमआई", "Loan / EMI")'));
+  assert.ok(js.includes('id="calcSave"'));
+  assert.ok(js.includes('id="calcSaveAs"'));
+  assert.ok(js.includes('data-scenario-action="load"'));
+  assert.ok(js.includes('data-scenario-action="rename"'));
+  assert.ok(js.includes('data-scenario-action="duplicate"'));
+  assert.ok(js.includes('data-scenario-action="delete"'));
+});
+
+
+check('RD/SIP and goal planner engines, tabs and date helpers are wired up', () => {
+  assert.ok(js.includes('function recurringDepositSchedule(input)'));
+  assert.ok(js.includes('function goalProjection(input)'));
+  assert.ok(js.includes('function solveCagr('));
+  assert.ok(js.includes('function solvePresentValue('));
+  assert.ok(js.includes('function solveRequiredContribution('));
+  assert.ok(js.includes('function renderSipCalculator(container, def) {'));
+  assert.ok(js.includes('function renderGoalCalculator(container, def) {'));
+  assert.ok(js.includes('FINANCE_CALC.recurringDepositSchedule({'));
+  assert.ok(js.includes('FINANCE_CALC.goalProjection({'));
+  assert.ok(js.includes('function buildContributionDueDates('));
+  assert.ok(js.includes('function buildGoalYearLabels('));
+  assert.ok(js.includes('function deriveSipPeriodsFromDates('));
+});
+
+check('all four calculator tabs are ready and scenario inputs are typed', () => {
+  assert.ok(js.includes('id: "sip", icon: "↗", en: "RD / SIP", ne: "आवर्ती / SIP", status: "ready"'));
+  assert.ok(js.includes('id: "goal", icon: "◎", en: "Goal planner", ne: "लक्ष्य योजना", status: "ready"'));
+  assert.ok(js.includes('["fdInterest", "emi", "sip", "goal"].includes(raw.tool)'));
+  assert.ok(js.includes('if (tool === "sip") return sanitizeSipInput(input);'));
+  assert.ok(js.includes('if (tool === "goal") return sanitizeGoalInput(input);'));
+  assert.ok(js.includes('sip: defaultSipInput(), goal: defaultGoalInput()'));
+  assert.ok(js.includes('if (tool === "sip") return sanitizeSipInput(S.calcHub.sip);'));
+  assert.ok(js.includes('if (tool === "goal") return sanitizeGoalInput(S.calcHub.goal);'));
+});
+
+check('calculator results are accessible and export/print safely', () => {
+  assert.ok(js.includes('aria-controls="calcTool"'));
+  assert.ok(js.includes('aria-live="polite"'));
+  assert.ok(js.includes('scope="col"'));
+  assert.ok(js.includes('id="sipOut" aria-live="polite"'));
+  assert.ok(js.includes('id="goalOut" aria-live="polite"'));
+  assert.ok(js.includes('downloadCsvText(toCSV(csvRows), `sip-schedule-'));
+  assert.ok(js.includes('printHtml(L3("आवर्ती / SIP", "RD / SIP")'));
+  assert.ok(js.includes('downloadCsvText(toCSV(csvRows), `goal-projection-'));
+  assert.ok(js.includes('printHtml(L3("लक्ष्य योजना", "Goal planner")'));
+  assert.ok(css.includes('.sip-hero .ch-grad'));
+  assert.ok(css.includes('.goal-hero .ch-grad'));
+  assert.ok(css.includes('.input:disabled'));
+  assert.ok(css.includes('@media (max-width: 700px)'));
 });
 
 console.log('\nAll static checks passed.');

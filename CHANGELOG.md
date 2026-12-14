@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.5.0 — 2026-12-14 (financial calculator hub)
+
+All four phases of `docs/FINANCIAL-CALCULATOR-ROADMAP.md` are implemented. The app remains one offline HTML file with no runtime dependencies.
+
+### Added
+
+- `src/finance-calculators.js`: a pure, dependency-free `FINANCE_CALC` engine with `emiSchedule()`, `recurringDepositSchedule()`, `goalProjection()`, `solveFutureValue()`, `solvePresentValue()`, `solveRequiredContribution()` and `solveCagr()`. All schedules use deterministic paisa rounding and explicit assumptions.
+- A four-tab **Calculators** hub with bilingual labels. The original FD interest calculator is preserved as the first tab; **Loan / EMI**, **RD / SIP** and **Goal planner** are fully implemented with BS/AD date support, schedules, CSV and print.
+- RD / SIP supports an initial lump sum, periodic contributions, separate contribution/compounding frequencies, beginning/end timing, nominal/effective rate conversion, annual step-up, whole-period date-driven mode with truncated-tail reporting, and closed-form validation for level contributions.
+- Goal planner solves for future value, required present value, CAGR and required periodic contribution. It shows nominal and inflation-adjusted values, real return, gap/surplus and an annual projection table. Outputs are labelled gross planning estimates with no TDS applied.
+- Named calculator scenarios saved in the existing `kv` store, with load / rename / duplicate / delete / reset actions. Inputs are type-validated for all four tools; results are recomputed on load.
+- v3 plain and encrypted JSON backups include `calcScenarios`; merge and replace restore are atomic, v2 backups remain compatible, and a v3 backup with zero deposits but saved scenarios is restorable. Clear-all erases scenarios in the same atomic commit.
+- Shared BS/AD calendar helpers: `parseCalendarDate()`, `addCalendarMonths()`, `diffCalendarDays()`, `convertCalendarInputValue()`, `buildEmiDueDates()`, `buildContributionDueDates()`, `deriveSipPeriodsFromDates()` and `buildGoalYearLabels()`.
+- Accessibility/mobile polish: `role="tab"`, `aria-selected`, `aria-controls`, `aria-live="polite"` result regions, `scope="col"` table headers, typed buttons, disabled mode-specific inputs and small-screen layout rules.
+- `tests/finance-calculators.test.js` and `tests/calculator-storage.test.js`, now covering all four engines, inverse goal solvers, BS/AD date helpers, scenario validation, v2/v3 backup compatibility and all-tool round trips. Six new static checks in `scripts/check.js`.
+- `docs/FINANCIAL-CALCULATOR-ROADMAP.md` with full implementation status.
+
+### Changed
+
+- `scripts/build.js` now concatenates the calculator engine before `src/app.js`; the CSP hash covers the combined inline script.
+- `package.json` and `package-lock.json` bumped to `1.5.0`.
+- `README.md`, `CONTRIBUTING.md`, `BUG-REPORT.md` and `docs/REVIEW-FINDINGS.md` document the calculators, scenario storage, backup version, accessibility work and verification.
+
+### Notes
+
+- The FD interest tab remains **BS-only**; AD support there is deferred. EMI, RD / SIP and Goal planner support both BS and AD.
+- Scenarios for unknown or future calculator tools are ignored on restore.
+- Calculator outputs are estimates, not bank quotes. The PIN still does not encrypt stored scenarios.
+- `npm run verify` passes with 20 static checks and 42 Node tests. No browser automation was run; the manual smoke checklist remains in `BUG-REPORT.md`.
+
 ## 1.4.1 — 2026-12-14 (maintenance and security review)
 
 All 14 findings from the repository review were remediated. This is a source/tooling release; the app remains a single offline HTML file.

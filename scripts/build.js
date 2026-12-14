@@ -4,8 +4,9 @@
 /**
  * Build the checked-in single-file app from src/.
  *
- * The CSP script hash is derived from the exact JavaScript bytes that are
- * inlined into index.html. Editing src/app.js without rebuilding would leave
+ * The pure calculator engine is concatenated before the UI/application code
+ * into one inline script. The CSP script hash is derived from those exact
+ * JavaScript bytes. Editing either source file without rebuilding would leave
  * a stale hash and break the page, so CI runs `npm run verify` after checkout.
  */
 const fs = require('node:fs');
@@ -18,11 +19,13 @@ const sha256Base64 = value => crypto.createHash('sha256').update(value, 'utf8').
 
 function buildHtml() {
   const css = read('src/app.css');
-  const js = read('src/app.js');
+  const engine = read('src/finance-calculators.js');
+  const app = read('src/app.js');
+  const js = engine + '\n' + app;
   let html = read('src/index.template.html');
 
   if (/<\/style>/i.test(css)) throw new Error('src/app.css contains a closing </style> tag');
-  if (/<\/script>/i.test(js)) throw new Error('src/app.js contains a closing </script> tag');
+  if (/<\/script>/i.test(js)) throw new Error('combined src JavaScript contains a closing </script> tag');
 
   const handlerBodies = [...js.matchAll(/\son[a-z]+="([^"]*)"/g)].map(m => m[1]);
   const uniqueHandlers = [...new Set(handlerBodies)];

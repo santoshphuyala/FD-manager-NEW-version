@@ -185,6 +185,126 @@ function addMonthsBs(o, n, anchor) {
   const d = Math.min(want, bsMonthDays(y, m));
   return { y, m, d };
 }
+/* ---------------- calendar adapter for the calculator hub ---------------- */
+/** Canonical AD key 2026-12-14; UTC only, no device-timezone drift. */
+function adKey(y, m, d) {
+  return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+function parseAdKey(key) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(key || "").trim());
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  if (y < 1900 || y > 2200) return null;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d
+    ? { y, m: mo, d } : null;
+}
+function cleanAdKey(v) { const o = parseAdKey(v); return o ? adKey(o.y, o.m, o.d) : null; }
+function todayAdKey() { return formatAd(new Date()); }
+function parseCalendarDate(value, calendar) {
+  if (calendar === "ad") return cleanAdKey(value) ? parseAdKey(cleanAdKey(value)) : null;
+  return cleanBsKey(value) ? parseBsKey(cleanBsKey(value)) : null;
+}
+function calendarDateKey(o, calendar) {
+  if (!o) return null;
+  if (calendar === "ad") {
+    if (o.y < 1900 || o.y > 2200) return null;
+    return adKey(o.y, o.m, o.d);
+  }
+  return isValidBs(o.y, o.m, o.d) ? bsKey(o.y, o.m, o.d) : null;
+}
+function calendarDateToUtc(value, calendar) {
+  const o = typeof value === "string" ? parseCalendarDate(value, calendar) : value;
+  if (!o) return null;
+  if (calendar === "ad") return new Date(Date.UTC(o.y, o.m - 1, o.d));
+  return bsToAd(o.y, o.m, o.d);
+}
+function utcToCalendarDate(date, calendar) {
+  if (!date || isNaN(date.getTime())) return null;
+  if (calendar === "ad") {
+    return { y: date.getUTCFullYear(), m: date.getUTCMonth() + 1, d: date.getUTCDate() };
+  }
+  return adToBs(date);
+}
+function formatCalendarDate(value, calendar, style) {
+  const o = typeof value === "string" ? parseCalendarDate(value, calendar) : value;
+  if (!o) return "—";
+  if (calendar === "ad") {
+    const dt = calendarDateToUtc(o, "ad");
+    return formatAd(dt, style === "ne" ? "ne" : style === "long" ? "long" : "");
+  }
+  return formatBs(o.y, o.m, o.d, style || "short");
+}
+function addCalendarMonths(value, months, calendar) {
+  const o = typeof value === "string" ? parseCalendarDate(value, calendar) : value;
+  if (!o) return null;
+  if (calendar === "ad") {
+    const dt = addAdMonths(new Date(Date.UTC(o.y, o.m - 1, o.d)), months);
+    return utcToCalendarDate(dt, "ad");
+  }
+  return addMonthsBs(o, months, o.d);
+}
+function diffCalendarDays(a, b, calendar) {
+  const da = calendarDateToUtc(a, calendar), db = calendarDateToUtc(b, calendar);
+  if (!da || !db) return 0;
+  return Math.round((db - da) / 86400000);
+}
+function buildEmiDueDates(start, calendar, periods, periodsPerYear, timing) {
+  const s = typeof start === "string" ? parseCalendarDate(start, calendar) : start;
+  if (!s) return [];
+  const monthsPerPeriod = 12 / periodsPerYear;
+  const out = [];
+  for (let k = 0; k < periods; k++) {
+    const offset = timing === "advance" ? k : k + 1;
+    const d = addCalendarMonths(s, Math.round(offset * monthsPerPeriod), calendar);
+    const key = calendarDateKey(d, calendar);
+    if (!key) return [];
+    out.push(key);
+  }
+  return out;
+}
+
+/* ---------------- calculator date helpers ---------------- */
+function convertCalendarInputValue(value, oldCal, newCal) {
+  const parsed = parseCalendarDate(String(value == null ? "" : value).trim(), oldCal);
+  let next = parsed ? utcToCalendarDate(calendarDateToUtc(parsed, oldCal), newCal) : null;
+  if (!next) {
+    next = newCal === "bs"
+      ? parseCalendarDate(bsKey(todayBs().y, todayBs().m, todayBs().d), "bs")
+      : parseCalendarDate(todayAdKey(), "ad");
+  }
+  return calendarDateKey(next, newCal);
+}
+function calendarMonthsBetween(a, b, calendar) {
+  if (calendar === "bs") return Math.max(0, Math.floor(monthsDiffBs(a, b)));
+  let months = (b.y - a.y) * 12 + (b.m - a.m);
+  if (b.d < a.d) months -= 1;
+  return Math.max(0, months);
+}
+function deriveSipPeriodsFromDates(startDate, endDate, calendar, ppy) {
+  const a = parseCalendarDate(startDate, calendar), b = parseCalendarDate(endDate, calendar);
+  if (!a || !b || ![1, 2, 4, 12].includes(ppy)) return null;
+  const monthsPerPeriod = 12 / ppy;
+  const periods = Math.floor(calendarMonthsBetween(a, b, calendar) / monthsPerPeriod);
+  if (periods < 1 || periods > 600) return null;
+  const used = addCalendarMonths(a, Math.round(periods * monthsPerPeriod), calendar);
+  return { periods, truncatedTailDays: Math.max(0, diffCalendarDays(used, b, calendar)) };
+}
+function buildContributionDueDates(start, calendar, periods, ppy, timing) {
+  return buildEmiDueDates(start, calendar, periods, ppy, timing === "begin" ? "advance" : "arrears");
+}
+function buildGoalYearLabels(start, calendar, years) {
+  const s = typeof start === "string" ? parseCalendarDate(start, calendar) : start;
+  if (!s) return [];
+  const out = [];
+  for (let k = 0; k < years; k++) {
+    const d = addCalendarMonths(s, k * 12, calendar);
+    if (!d) return out;
+    out.push((calendar === "bs" ? "BS " : "AD ") + d.y);
+  }
+  return out;
+}
+
 /** Nepali fiscal year (Shrawan 1 – Asar end) label for a BS date, e.g. 2082/83 */
 function fiscalYearLabel(o) {
   if (!o) return "";
@@ -639,6 +759,8 @@ const I18N = {
   en: {
     app: "FD Manager", tagline: "Fixed Deposit Manager · Bikram Sambat",
     dashboard: "Dashboard", deposits: "Deposits", calculator: "Interest Calculator",
+    calculators: "Calculators", fdInterestTab: "FD interest", calcScenario: "Saved scenarios",
+    calcSave: "Save scenario", calcSaveAs: "Save as", calcReset: "Reset calculator",
     calendar: "BS Calendar", reports: "Reports", settings: "Settings",
     totalPrincipal: "Total principal", activeFDs: "Active FDs", accrued: "Accrued interest",
     maturityValue: "Maturity value", maturingSoon: "Maturing soon", overdue: "Matured",
@@ -683,6 +805,8 @@ const I18N = {
   ne: {
     app: "एफडी म्यानेजर", tagline: "मुद्दती निक्षेप व्यवस्थापक · विक्रम सम्वत्",
     dashboard: "ड्यासबोर्ड", deposits: "मुद्दती निक्षेप", calculator: "ब्याज क्याल्कुलेटर",
+    calculators: "क्याल्कुलेटरहरू", fdInterestTab: "मुद्दती ब्याज", calcScenario: "सुरक्षित परिदृश्य",
+    calcSave: "परिदृश्य सुरक्षित", calcSaveAs: "नयाँ नाममा सुरक्षित", calcReset: "क्याल्कुलेटर रिसेट",
     calendar: "वि.सं. पात्रो", reports: "प्रतिवेदन", settings: "सेटिङ",
     totalPrincipal: "कुल साँवा", activeFDs: "सक्रिय निक्षेप", accrued: "अर्जित ब्याज",
     maturityValue: "परिपक्वता रकम", maturingSoon: "चाँडै परिपक्व", overdue: "परिपक्व भइसकेको",
@@ -1304,7 +1428,12 @@ const S = {
   memory: null,
   lastExport: null,
   audit: [],
-  calc: { principal: 100000, rate: 10, from: null, to: null, payout: "onMaturity", compounding: "quarterly" },
+  calc: defaultFdInterestState(),
+  calcHub: {
+    activeTool: "fdInterest", emi: defaultEmiInput(),
+    sip: defaultSipInput(), goal: defaultGoalInput(), selectedScenarioId: null
+  },
+  calcScenarios: [],
   calMonth: null,
   receipts: [], loans: [], rateQuotes: [], tdsCerts: [], trash: [],
   brand: {}, aiBench: null,
@@ -1427,7 +1556,7 @@ function navLabel(id) {
     trash: L3("रद्दी टोकरी", "Recycle bin")
   };
   if (extra[id]) return extra[id];
-  return t(id === "deposits" ? "deposits" : id === "calculator" ? "calculator" : id === "calendar" ? "calendar" : id === "reports" ? "reports" : id === "settings" ? "settings" : "dashboard");
+  return t(id === "deposits" ? "deposits" : id === "calculator" ? "calculators" : id === "calendar" ? "calendar" : id === "reports" ? "reports" : id === "settings" ? "settings" : "dashboard");
 }
 
 function renderShell() {
@@ -1509,7 +1638,7 @@ function render() {
   const titles = {
     dashboard: ["dashboard", () => todayLabel()],
     deposits: ["deposits", () => `${S.deps.length} ${t("fdCount")}`],
-    calculator: ["calculator", () => t("computeInterest")],
+    calculator: ["calculators", () => activeCalculatorSubtitle()],
     interestrun: ["interestrun", () => (LANG === "ne" ? "सबै निक्षेपको ब्याज एकैचोटि" : "interest across all FDs at once")],
     maturity: ["maturity", () => {
       const pn = maturityRegister().filter(d => d._pending).length;
@@ -1625,7 +1754,7 @@ function renderDashboard(view) {
       <div class="hero-actions">
         <button class="btn on-grad" data-act="quick"><span class="plus">+</span> ${t("quickEntry")}</button>
         <button class="btn ghost on-grad" data-act="smart">✨ ${t("smartEntry")}</button>
-        <button class="btn ghost on-grad" data-act="calc">${t("calculator")}</button>
+        <button class="btn ghost on-grad" data-act="calc">${t("calculators")}</button>
         <button class="btn ghost on-grad" data-act="run">∑ ${t("interestRun")}</button>
       </div>
     </div>
@@ -3019,14 +3148,1015 @@ function openBulkEdit() {
    =========================================================== */
 
 /* ---------------- interest calculator ---------------- */
+/* ---------------- financial calculator hub ---------------- */
+const CALCULATOR_DEFS = [
+  { id: "fdInterest", icon: "÷", en: "FD interest", ne: "मुद्दती ब्याज", status: "ready", calendars: ["bs"], render: renderFdInterestCalculator },
+  { id: "emi", icon: "₨", en: "Loan / EMI", ne: "कर्जा / ईएमआई", status: "ready", calendars: ["bs", "ad"], render: renderEmiCalculator },
+  { id: "sip", icon: "↗", en: "RD / SIP", ne: "आवर्ती / SIP", status: "ready", calendars: ["bs", "ad"], render: renderSipCalculator },
+  { id: "goal", icon: "◎", en: "Goal planner", ne: "लक्ष्य योजना", status: "ready", calendars: ["bs", "ad"], render: renderGoalCalculator }
+];
+
+function calculatorLabel(def) { return L3(def.ne, def.en); }
+function activeCalculatorSubtitle() {
+  const def = CALCULATOR_DEFS.find(d => d.id === S.calcHub.activeTool) || CALCULATOR_DEFS[0];
+  return def.status === "ready"
+    ? L3("अनुमान, तालिका र सुरक्षित परिदृश्य", "estimates, schedules and saved scenarios")
+    : L3("आगामी चरणमा उपलब्ध", "planned for a later phase");
+}
+function defaultFdInterestState() {
+  const tb = todayBs();
+  return {
+    principal: 100000, rate: 10,
+    from: { y: tb.y - 1, m: tb.m, d: tb.d }, to: { ...tb },
+    payout: "onMaturity", compounding: "simple", holderType: "individual"
+  };
+}
+function defaultEmiInput() {
+  const tb = todayBs();
+  return {
+    principal: 100000, annualRate: 10, periods: 12, periodsPerYear: 12,
+    rateConversion: "nominal", timing: "arrears", calendar: "bs",
+    startDate: bsKey(tb.y, tb.m, tb.d), fee: 0
+  };
+}
+function defaultSipInput() {
+  const tb = todayBs();
+  const end = addMonthsBs(tb, 12, tb.d);
+  return {
+    mode: "periods", initial: 0, contribution: 5000, annualRate: 10,
+    periods: 12, periodsPerYear: 12, compoundingPerYear: 4,
+    rateConversion: "nominal", timing: "end", calendar: "bs",
+    startDate: bsKey(tb.y, tb.m, tb.d), endDate: bsKey(end.y, end.m, end.d),
+    stepUpRate: 0, truncatedTailDays: 0
+  };
+}
+function defaultGoalInput() {
+  const tb = todayBs();
+  return {
+    mode: "fv", presentValue: 100000, targetValue: 1000000,
+    annualRate: 10, inflationRate: 5, years: 10, contribution: 5000,
+    periodsPerYear: 12, rateConversion: "nominal", timing: "end",
+    calendar: "bs", startDate: bsKey(tb.y, tb.m, tb.d)
+  };
+}
+function finiteCalcNumber(v, min, max, integer = false) {
+  const n = Number(toEnDigits(String(v == null ? "" : v)).replace(/[,\s]/g, ""));
+  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) return null;
+  return n;
+}
+function cleanAdInput(v) { return cleanAdKey(v); }
+function sanitizeEmiInput(x) {
+  const o = x && typeof x === "object" ? x : {};
+  const principal = finiteCalcNumber(o.principal, 1, 1e12);
+  const annualRate = finiteCalcNumber(o.annualRate, 0, 50);
+  const periods = finiteCalcNumber(o.periods, 1, 600, true);
+  const periodsPerYear = finiteCalcNumber(o.periodsPerYear, 1, 12, true);
+  if (principal == null || annualRate == null || periods == null || periodsPerYear == null) return null;
+  if (![1, 2, 4, 12].includes(periodsPerYear)) return null;
+  const rateConversion = ["nominal", "effective"].includes(o.rateConversion) ? o.rateConversion : "nominal";
+  const timing = ["arrears", "advance"].includes(o.timing) ? o.timing : "arrears";
+  const calendar = ["bs", "ad"].includes(o.calendar) ? o.calendar : "bs";
+  const startDate = calendar === "bs" ? cleanBsKey(o.startDate) : cleanAdInput(o.startDate);
+  if (!startDate) return null;
+  const fee = o.fee == null || o.fee === "" ? 0 : finiteCalcNumber(o.fee, 0, 1e12);
+  if (fee == null) return null;
+  return { principal, annualRate, periods, periodsPerYear, rateConversion, timing, calendar, startDate, fee };
+}
+function fdInterestDateKey(v) {
+  if (v && typeof v === "object" && Number.isFinite(v.y)) return cleanBsKey(bsKey(v.y, v.m, v.d));
+  return cleanBsKey(v);
+}
+function sanitizeFdInterestInput(x) {
+  const o = x && typeof x === "object" ? x : {};
+  const principal = finiteCalcNumber(o.principal, 1, 1e12);
+  const rate = finiteCalcNumber(o.rate, 0, 50);
+  const from = fdInterestDateKey(o.from), to = fdInterestDateKey(o.to);
+  if (principal == null || rate == null || !from || !to) return null;
+  const f = parseBsKey(from), t = parseBsKey(to);
+  if (!f || !t || diffDaysBs(f, t) <= 0) return null;
+  const compounding = ["simple", "monthly", "quarterly", "halfYearly", "yearly"].includes(o.compounding) ? o.compounding : "simple";
+  const holderType = o.holderType === "organization" ? "organization" : "individual";
+  return { principal, rate, from, to, compounding, holderType };
+}
+function sanitizeSipInput(x) {
+  const o = x && typeof x === "object" ? x : {};
+  const mode = ["periods", "dates"].includes(o.mode) ? o.mode : "periods";
+  const initial = o.initial == null || o.initial === "" ? 0 : finiteCalcNumber(o.initial, 0, 1e12);
+  const contribution = finiteCalcNumber(o.contribution, 0, 1e12);
+  const annualRate = finiteCalcNumber(o.annualRate, 0, 50);
+  const ppy = finiteCalcNumber(o.periodsPerYear, 1, 12, true);
+  const cpy = finiteCalcNumber(o.compoundingPerYear, 1, 12, true);
+  const stepUpRate = o.stepUpRate == null || o.stepUpRate === "" ? 0 : finiteCalcNumber(o.stepUpRate, 0, 50);
+  if (initial == null || contribution == null || annualRate == null || ppy == null || cpy == null || stepUpRate == null) return null;
+  if (![1, 2, 4, 12].includes(ppy) || ![1, 2, 4, 12].includes(cpy)) return null;
+  const rateConversion = ["nominal", "effective"].includes(o.rateConversion) ? o.rateConversion : "nominal";
+  const timing = ["end", "begin"].includes(o.timing) ? o.timing : "end";
+  const calendar = ["bs", "ad"].includes(o.calendar) ? o.calendar : "bs";
+  const startDate = calendar === "bs" ? cleanBsKey(o.startDate) : cleanAdInput(o.startDate);
+  const endDate = calendar === "bs" ? cleanBsKey(o.endDate) : cleanAdInput(o.endDate);
+  if (!startDate) return null;
+  let periods = finiteCalcNumber(o.periods, 1, 600, true);
+  let truncatedTailDays = 0;
+  if (mode === "dates") {
+    if (!endDate) return null;
+    const derived = deriveSipPeriodsFromDates(startDate, endDate, calendar, ppy);
+    if (!derived) return null;
+    periods = derived.periods;
+    truncatedTailDays = derived.truncatedTailDays;
+  }
+  if (periods == null) return null;
+  return {
+    mode, initial, contribution, annualRate, periods,
+    periodsPerYear: ppy, compoundingPerYear: cpy, rateConversion, timing,
+    calendar, startDate, endDate: endDate || null, stepUpRate, truncatedTailDays
+  };
+}
+function sanitizeGoalInput(x) {
+  const o = x && typeof x === "object" ? x : {};
+  const mode = ["fv", "pv", "cagr", "pmt"].includes(o.mode) ? o.mode : "fv";
+  const presentValue = o.presentValue == null || o.presentValue === "" ? 0 : finiteCalcNumber(o.presentValue, 0, 1e12);
+  const targetValue = o.targetValue == null || o.targetValue === "" ? 0 : finiteCalcNumber(o.targetValue, 0, 1e12);
+  const annualRate = finiteCalcNumber(o.annualRate, 0, 50);
+  const inflationRate = o.inflationRate == null || o.inflationRate === "" ? 0 : finiteCalcNumber(o.inflationRate, 0, 30);
+  const years = finiteCalcNumber(o.years, 1, 50, true);
+  const contribution = o.contribution == null || o.contribution === "" ? 0 : finiteCalcNumber(o.contribution, 0, 1e12);
+  const ppy = finiteCalcNumber(o.periodsPerYear, 1, 12, true);
+  if ([presentValue, targetValue, annualRate, inflationRate, years, contribution, ppy].some(v => v == null)) return null;
+  if (![1, 2, 4, 12].includes(ppy)) return null;
+  if (mode === "cagr" && (presentValue <= 0 || targetValue <= 0)) return null;
+  const rateConversion = ["nominal", "effective"].includes(o.rateConversion) ? o.rateConversion : "nominal";
+  const timing = ["end", "begin"].includes(o.timing) ? o.timing : "end";
+  const calendar = ["bs", "ad"].includes(o.calendar) ? o.calendar : "bs";
+  const startDate = calendar === "bs" ? cleanBsKey(o.startDate) : cleanAdInput(o.startDate);
+  if (!startDate) return null;
+  return {
+    mode, presentValue, targetValue, annualRate, inflationRate, years,
+    contribution, periodsPerYear: ppy, rateConversion, timing, calendar, startDate
+  };
+}
+function collectFdInterestInput() {
+  return sanitizeFdInterestInput({
+    principal: S.calc.principal, rate: S.calc.rate,
+    from: S.calc.from, to: S.calc.to,
+    compounding: S.calc.compounding, holderType: S.calc.holderType
+  });
+}
+function currentCalcInput(tool) {
+  if (tool === "emi") return sanitizeEmiInput(S.calcHub.emi);
+  if (tool === "sip") return sanitizeSipInput(S.calcHub.sip);
+  if (tool === "goal") return sanitizeGoalInput(S.calcHub.goal);
+  if (tool === "fdInterest") return collectFdInterestInput();
+  return null;
+}
+function currentCalcCalendar(tool) {
+  const draft = tool === "emi" ? S.calcHub.emi : tool === "sip" ? S.calcHub.sip : tool === "goal" ? S.calcHub.goal : null;
+  return draft && draft.calendar === "ad" ? "ad" : "bs";
+}
+function defaultScenarioName(tool, calendar) {
+  const def = CALCULATOR_DEFS.find(d => d.id === tool) || CALCULATOR_DEFS[0];
+  return cleanStr(calculatorLabel(def) + " · " + calendar.toUpperCase() + " · " + todayAdKey(), 80);
+}
+function sanitizeCalcInput(tool, input) {
+  if (tool === "emi") return sanitizeEmiInput(input);
+  if (tool === "sip") return sanitizeSipInput(input);
+  if (tool === "goal") return sanitizeGoalInput(input);
+  if (tool === "fdInterest") return sanitizeFdInterestInput(input);
+  return null;
+}
+function sanitizeCalcScenarios(arr, max = 100) {
+  if (!Array.isArray(arr)) return [];
+  const out = [], seen = new Set();
+  for (const raw of arr.slice(0, max * 3)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const tool = ["fdInterest", "emi", "sip", "goal"].includes(raw.tool) ? raw.tool : null;
+    if (!tool) continue;
+    let calendar = ["bs", "ad"].includes(raw.calendar) ? raw.calendar : "bs";
+    if (tool === "fdInterest") calendar = "bs";
+    const input = sanitizeCalcInput(tool, raw.input);
+    if (!input) continue;
+    if (tool !== "fdInterest") calendar = input.calendar;
+    const id = cleanStr(raw.id, 120) || ("calc_" + uid());
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const now = new Date().toISOString();
+    out.push({
+      schema: 1, id, tool,
+      name: cleanStr(raw.name, 80).trim() || defaultScenarioName(tool, calendar),
+      calendar, input,
+      createdAt: cleanStr(raw.createdAt, 60) || now,
+      updatedAt: cleanStr(raw.updatedAt, 60) || now
+    });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+async function persistCalcScenarios(list) {
+  const clean = sanitizeCalcScenarios(list, 100);
+  await Store.commit([{ type: "kv.set", key: "calcScenarios", value: clean }]);
+  S.calcScenarios = clean;
+  return clean;
+}
+function applyCalcScenario(sc) {
+  S.calcHub.activeTool = sc.tool;
+  S.calcHub.selectedScenarioId = sc.id;
+  if (sc.tool === "emi") {
+    S.calcHub.emi = sanitizeEmiInput(sc.input) || defaultEmiInput();
+  } else if (sc.tool === "sip") {
+    S.calcHub.sip = sanitizeSipInput(sc.input) || defaultSipInput();
+  } else if (sc.tool === "goal") {
+    S.calcHub.goal = sanitizeGoalInput(sc.input) || defaultGoalInput();
+  } else {
+    const o = sanitizeFdInterestInput(sc.input) || sanitizeFdInterestInput(defaultFdInterestState());
+    S.calc = {
+      principal: o.principal, rate: o.rate,
+      from: parseBsKey(o.from), to: parseBsKey(o.to),
+      payout: "onMaturity", compounding: o.compounding, holderType: o.holderType
+    };
+  }
+  render();
+}
+async function saveCalcScenario(name, asNew) {
+  const tool = S.calcHub.activeTool;
+  const input = currentCalcInput(tool);
+  const cleanName = cleanStr(name, 80).trim();
+  if (!input || !cleanName) {
+    toast(L3("मान्य इनपुट र नाम आवश्यक छ", "Valid inputs and a name are required"), { type: "error" });
+    return;
+  }
+  const now = new Date().toISOString();
+  const existing = !asNew && S.calcHub.selectedScenarioId
+    ? S.calcScenarios.find(x => x.id === S.calcHub.selectedScenarioId)
+    : null;
+  const rec = {
+    schema: 1, id: existing ? existing.id : ("calc_" + uid()),
+    tool, name: cleanName, calendar: currentCalcCalendar(tool), input,
+    createdAt: existing ? existing.createdAt : now, updatedAt: now
+  };
+  let list = S.calcScenarios.slice();
+  if (existing) list = list.map(x => x.id === existing.id ? rec : x);
+  else list.push(rec);
+  await persistCalcScenarios(list);
+  S.calcHub.selectedScenarioId = rec.id;
+  await logAudit("calc_scenario", cleanName);
+  toast(t("saved"), { type: "success" });
+  render();
+}
+async function openSaveScenarioPrompt(asNew) {
+  const def = CALCULATOR_DEFS.find(d => d.id === S.calcHub.activeTool);
+  if (!def || def.status !== "ready") {
+    toast(L3("यो क्याल्कुलेटर अर्को चरणमा आउँछ", "This calculator arrives in a later phase"), { type: "info" });
+    return;
+  }
+  const existing = !asNew && S.calcHub.selectedScenarioId
+    ? S.calcScenarios.find(x => x.id === S.calcHub.selectedScenarioId)
+    : null;
+  const suggested = existing ? existing.name : defaultScenarioName(def.id, currentCalcCalendar(def.id));
+  const name = await promptDialog({
+    title: t("calcSave"), label: L3("परिदृश्यको नाम", "Scenario name"),
+    hint: L3("इनपुट मात्र सुरक्षित हुन्छ; नतिजा लोड गर्दा पुनः गणना हुन्छ।", "Only inputs are saved; results are recomputed on load."),
+    value: suggested, confirmText: t("save")
+  });
+  if (name == null) return;
+  await saveCalcScenario(name, asNew);
+}
+function loadCalcScenario(id) {
+  const sc = S.calcScenarios.find(x => x.id === id);
+  if (!sc) return;
+  applyCalcScenario(sc);
+  toast(L3("परिदृश्य लोड भयो", "Scenario loaded"), { type: "success" });
+}
+async function renameCalcScenario(id) {
+  const sc = S.calcScenarios.find(x => x.id === id);
+  if (!sc) return;
+  const name = await promptDialog({
+    title: L3("नाम परिवर्तन", "Rename"), label: L3("परिदृश्यको नाम", "Scenario name"),
+    value: sc.name, confirmText: t("save")
+  });
+  if (name == null) return;
+  const clean = cleanStr(name, 80).trim();
+  if (!clean) return;
+  await persistCalcScenarios(S.calcScenarios.map(x => x.id === id ? { ...x, name: clean, updatedAt: new Date().toISOString() } : x));
+  render();
+}
+async function duplicateCalcScenario(id) {
+  const sc = S.calcScenarios.find(x => x.id === id);
+  if (!sc) return;
+  const now = new Date().toISOString();
+  const copy = {
+    ...sc, id: "calc_" + uid(),
+    name: cleanStr(sc.name + " · " + L3("प्रतिलिपि", "copy"), 80),
+    createdAt: now, updatedAt: now
+  };
+  await persistCalcScenarios(S.calcScenarios.concat(copy));
+  render();
+}
+async function deleteCalcScenario(id) {
+  const sc = S.calcScenarios.find(x => x.id === id);
+  if (!sc) return;
+  const ok = await confirmDialog({
+    title: t("delete"), danger: true, confirmText: t("delete"),
+    message: L3(`"${sc.name}" मेट्ने?`, `Delete "${sc.name}"?`)
+  });
+  if (!ok) return;
+  await persistCalcScenarios(S.calcScenarios.filter(x => x.id !== id));
+  if (S.calcHub.selectedScenarioId === id) S.calcHub.selectedScenarioId = null;
+  toast(t("deleted"), { type: "success" });
+  render();
+}
+function resetActiveCalculator() {
+  const tool = S.calcHub.activeTool;
+  if (tool === "emi") S.calcHub.emi = defaultEmiInput();
+  else if (tool === "sip") S.calcHub.sip = defaultSipInput();
+  else if (tool === "goal") S.calcHub.goal = defaultGoalInput();
+  else S.calc = defaultFdInterestState();
+  S.calcHub.selectedScenarioId = null;
+  render();
+}
+function renderCalculatorScenarioPanel(active) {
+  const all = S.calcScenarios.slice().sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const rows = all.slice(0, 20);
+  const ready = active.status === "ready";
+  return `
+  <div class="card scenario-card" id="calcScenarioPanel" aria-live="polite">
+    <div class="card-head"><h3>${t("calcScenario")}</h3><span class="chip soft">${fmtNum(all.length)}</span></div>
+    <div class="scenario-actions">
+      <button class="btn primary sm" id="calcSave" ${ready ? "" : "disabled"}>${t("calcSave")}</button>
+      <button class="btn ghost sm" id="calcSaveAs" ${ready ? "" : "disabled"}>${t("calcSaveAs")}</button>
+      <button class="btn ghost sm" id="calcReset">${t("calcReset")}</button>
+    </div>
+    ${rows.length ? `<div class="scenario-list">${rows.map(sc => {
+      const def = CALCULATOR_DEFS.find(d => d.id === sc.tool);
+      return `<div class="scenario-row">
+        <div class="scenario-meta"><b>${esc(sc.name)}</b>
+          <small>${esc(def ? calculatorLabel(def) : sc.tool)} · ${esc(sc.calendar.toUpperCase())} · ${esc(String(sc.updatedAt).slice(0, 10))}</small></div>
+        <div class="scenario-btns">
+          <button class="btn ghost sm" data-scenario-action="load" data-scenario-id="${esc(sc.id)}">${L3("लोड", "Load")}</button>
+          <button class="btn ghost sm" data-scenario-action="rename" data-scenario-id="${esc(sc.id)}">${L3("नाम", "Rename")}</button>
+          <button class="btn ghost sm" data-scenario-action="duplicate" data-scenario-id="${esc(sc.id)}">${t("duplicate")}</button>
+          <button class="btn ghost sm danger-text" data-scenario-action="delete" data-scenario-id="${esc(sc.id)}">${t("delete")}</button>
+        </div>
+      </div>`;
+    }).join("")}</div>` : `<p class="muted pad">${L3("अहिले कुनै सुरक्षित परिदृश्य छैन।", "No saved scenarios yet.")}</p>`}
+    ${all.length > rows.length ? `<p class="hint pad">${L3("पछिल्ला २० मात्र देखाइएको छ।", "Showing the latest 20.")}</p>` : ""}
+  </div>`;
+}
+function wireCalculatorScenarioPanel(view, active) {
+  const save = $("#calcSave", view), saveAs = $("#calcSaveAs", view), reset = $("#calcReset", view);
+  if (save) save.onclick = () => openSaveScenarioPrompt(false);
+  if (saveAs) saveAs.onclick = () => openSaveScenarioPrompt(true);
+  if (reset) reset.onclick = resetActiveCalculator;
+  $$("[data-scenario-action]", view).forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.scenarioId, action = btn.dataset.scenarioAction;
+      if (action === "load") loadCalcScenario(id);
+      else if (action === "rename") await renameCalcScenario(id);
+      else if (action === "duplicate") await duplicateCalcScenario(id);
+      else if (action === "delete") await deleteCalcScenario(id);
+    };
+  });
+}
 function renderCalculator(view) {
+  const hub = S.calcHub;
+  const active = CALCULATOR_DEFS.find(d => d.id === hub.activeTool) || CALCULATOR_DEFS[0];
+  hub.activeTool = active.id;
+  view.innerHTML = `
+    <div class="seg wide calc-tabs" role="tablist" aria-label="${esc(t("calculators"))}">
+      ${CALCULATOR_DEFS.map(d => `<button type="button" class="seg-btn ${d.id === active.id ? "on" : ""}" data-calctool="${d.id}" role="tab" aria-selected="${d.id === active.id}" aria-controls="calcTool"><span class="tab-ico">${d.icon}</span> ${esc(calculatorLabel(d))}</button>`).join("")}
+    </div>
+    <div id="calcTool"></div>
+    ${renderCalculatorScenarioPanel(active)}`;
+  $$("[data-calctool]", view).forEach(b => b.onclick = () => { hub.activeTool = b.dataset.calctool; render(); });
+  active.render($("#calcTool", view), active);
+  wireCalculatorScenarioPanel(view, active);
+}
+function sipAssumptionText(a) {
+  const rateBasis = a.rateConversion === "effective"
+    ? L3("प्रभावकारी आवधिक दर", "effective periodic rate")
+    : L3("वार्षिक दर ÷ चक्रवृद्धि अवधि", "annual rate ÷ compounding periods");
+  const timing = a.timing === "begin"
+    ? L3("योगदान अवधिको सुरुमा", "contribution at period start")
+    : L3("योगदान अवधिको अन्त्यमा", "contribution at period end");
+  const step = a.stepUpRate > 0
+    ? L3("वार्षिक वृद्धि", "annual step-up") + " " + fmtNum(a.stepUpRate, 1) + "%"
+    : L3("वृद्धि छैन", "no step-up");
+  const tail = a.truncatedTailDays > 0
+    ? L3("काटिएको", "truncated tail") + " " + fmtNum(a.truncatedTailDays) + " " + L3("दिन", "days")
+    : L3("पूरा अवधि मात्र", "whole periods only");
+  return [rateBasis, timing, step, tail, a.calendar.toUpperCase(), L3("२ दशमलव पङ्क्ति", "2-decimal rows")].join(" · ");
+}
+function goalAssumptionText(a) {
+  const rateBasis = a.rateConversion === "effective"
+    ? L3("प्रभावकारी आवधिक दर", "effective periodic rate")
+    : L3("नाममात्र वार्षिक दर", "nominal annual rate");
+  const timing = a.timing === "begin"
+    ? L3("योगदान अवधिको सुरुमा", "contribution at period start")
+    : L3("योगदान अवधिको अन्त्यमा", "contribution at period end");
+  return [
+    L3("कुल अनुमान; टीडीएस लागू छैन", "Gross planning estimate; no TDS applied"),
+    rateBasis, timing, a.calendar.toUpperCase(),
+    L3("वार्षिक पङ्क्ति", "annual rows")
+  ].join(" · ");
+}
+function goalModeLabel(mode) {
+  return ({
+    fv: L3("भविष्य मूल्य", "Future value"),
+    pv: L3("आवश्यक वर्तमान मूल्य", "Required present value"),
+    cagr: L3("चक्रवृद्धि वार्षिक वृद्धि", "CAGR"),
+    pmt: L3("आवश्यक आवधिक योगदान", "Required contribution")
+  })[mode] || L3("भविष्य मूल्य", "Future value");
+}
+function goalModeHint(mode) {
+  return ({
+    fv: L3("वर्तमान मूल्य, योगदान र दरबाट भविष्य मूल्य निकालिन्छ।", "Future value is solved from the present value, contributions and return."),
+    pv: L3("लक्ष्य र योगदानबाट आवश्यक वर्तमान मूल्य निकालिन्छ।", "Required present value is solved from the target and contributions."),
+    cagr: L3("वर्तमान मूल्य, लक्ष्य र वर्षबाट आवश्यक वार्षिक वृद्धि निकालिन्छ।", "CAGR is solved from present value, target and years."),
+    pmt: L3("लक्ष्य पूरा गर्न आवश्यक आवधिक योगदान निकालिन्छ।", "Required periodic contribution is solved to close the goal gap.")
+  })[mode] || "";
+}
+function renderSipCalculator(container, def) {
+  const d = sanitizeSipInput(S.calcHub.sip) || defaultSipInput();
+  S.calcHub.sip = d;
+  const opt = (v, label, sel) => `<option value="${v}" ${String(sel) === String(v) ? "selected" : ""}>${esc(label)}</option>`;
+  const periodsOff = d.mode === "dates" ? "disabled" : "";
+  const datesOff = d.mode === "periods" ? "disabled" : "";
+  container.innerHTML = `
+  <div class="card calc-card">
+    <div class="card-head"><h3>${def.icon} ${esc(calculatorLabel(def))}</h3><span class="chip soft">${d.calendar === "bs" ? "BS" : "AD"}</span></div>
+    <div class="field-row">
+      <div class="field"><label>${L3("गणना आधार", "Compute by")}</label>
+        <select id="sipMode" class="input">${opt("periods", L3("किस्ता संख्या", "Number of periods"), d.mode)}${opt("dates", L3("सुरु / अन्त्य मिति", "Start / end dates"), d.mode)}</select>
+      </div>
+      <div class="field"><label>${L3("सुरु लगानी (वैकल्पिक)", "Initial lump sum (optional)")}</label><input id="sipInitial" class="input" inputmode="decimal" value="${esc(d.initial)}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("आवधिक योगदान", "Periodic contribution")}</label><input id="sipPmt" class="input amt big" inputmode="decimal" value="${esc(d.contribution)}"></div>
+      <div class="field"><label>${L3("वार्षिक दर (%)", "Annual rate (%)")}</label><input id="sipRate" class="input" inputmode="decimal" value="${esc(d.annualRate)}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("योगदान आवृत्ति", "Contribution frequency")}</label>
+        <select id="sipFreq" class="input">${opt(12, L3("मासिक", "Monthly"), d.periodsPerYear)}${opt(4, L3("त्रैमासिक", "Quarterly"), d.periodsPerYear)}${opt(2, L3("अर्धवार्षिक", "Half-yearly"), d.periodsPerYear)}${opt(1, L3("वार्षिक", "Yearly"), d.periodsPerYear)}</select>
+      </div>
+      <div class="field"><label>${L3("चक्रवृद्धि आवृत्ति", "Compounding frequency")}</label>
+        <select id="sipComp" class="input">${opt(12, L3("मासिक", "Monthly"), d.compoundingPerYear)}${opt(4, L3("त्रैमासिक", "Quarterly"), d.compoundingPerYear)}${opt(2, L3("अर्धवार्षिक", "Half-yearly"), d.compoundingPerYear)}${opt(1, L3("वार्षिक", "Yearly"), d.compoundingPerYear)}</select>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("दर रूपान्तरण", "Rate conversion")}</label>
+        <select id="sipConv" class="input">${opt("nominal", L3("नाममात्र", "Nominal"), d.rateConversion)}${opt("effective", L3("प्रभावकारी", "Effective"), d.rateConversion)}</select>
+      </div>
+      <div class="field"><label>${L3("योगदान समय", "Contribution timing")}</label>
+        <select id="sipTiming" class="input">${opt("end", L3("अवधिको अन्त्यमा", "End"), d.timing)}${opt("begin", L3("अवधिको सुरुमा", "Beginning"), d.timing)}</select>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("पात्रो", "Calendar")}</label>
+        <select id="sipCal" class="input">${opt("bs", "BS / " + L3("वि.सं.", "Bikram Sambat"), d.calendar)}${opt("ad", "AD / " + L3("ई.सं.", "Gregorian"), d.calendar)}</select>
+      </div>
+      <div class="field"><label>${L3("सुरु मिति", "Start date")}</label>
+        <input id="sipStart" class="input" value="${esc(d.startDate)}" placeholder="YYYY-MM-DD" autocomplete="off">
+        <small class="hint" id="sipStartHint">${esc(emiDateHint(d))}</small>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("किस्ता संख्या", "Number of periods")}</label><input id="sipN" class="input" inputmode="numeric" value="${esc(d.periods)}" ${periodsOff}></div>
+      <div class="field"><label>${L3("अन्त्य मिति", "End date")}</label><input id="sipEnd" class="input" value="${esc(d.endDate || "")}" placeholder="YYYY-MM-DD" autocomplete="off" ${datesOff}></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("वार्षिक वृद्धि (%)", "Annual step-up (%)")}</label><input id="sipStep" class="input" inputmode="decimal" value="${esc(d.stepUpRate)}"></div>
+      <div class="field"><label>${L3("अनुमान", "Estimate")}</label><p class="hint inline">${L3("पूरा अवधि मात्र; आंशिक अवधिमा ब्याज जोडिँदैन।", "Whole periods only; no partial-period interest.")}</p></div>
+    </div>
+    <div class="calc-actions">
+      <button type="button" class="btn primary" id="sipGo">= ${L3("गणना गर्नुहोस्", "Calculate")}</button>
+      <button type="button" class="btn ghost" id="sipReset">↺ ${t("reset")}</button>
+    </div>
+  </div>
+  <div id="sipOut" aria-live="polite"></div>`;
+
+  const g = id => $("#" + id, container);
+  const readSipForm = () => {
+    const raw = {
+      mode: g("sipMode").value,
+      initial: g("sipInitial").value ? parseAmount(g("sipInitial").value) : 0,
+      contribution: parseAmount(g("sipPmt").value),
+      annualRate: parseFloat(toEnDigits(g("sipRate").value)),
+      periods: parseInt(toEnDigits(g("sipN").value), 10),
+      periodsPerYear: parseInt(g("sipFreq").value, 10),
+      compoundingPerYear: parseInt(g("sipComp").value, 10),
+      rateConversion: g("sipConv").value,
+      timing: g("sipTiming").value,
+      calendar: g("sipCal").value,
+      startDate: g("sipStart").value.trim(),
+      endDate: g("sipEnd").value.trim(),
+      stepUpRate: g("sipStep").value ? parseFloat(toEnDigits(g("sipStep").value)) : 0
+    };
+    S.calcHub.sip = sanitizeSipInput(raw) || raw;
+    return sanitizeSipInput(raw);
+  };
+  const renderSipResult = (out, input, result) => {
+    const sum = result.summary, a = result.assumptions;
+    const lastContribution = result.rows.length ? result.rows[result.rows.length - 1].contribution : input.contribution;
+    out.innerHTML = `
+    <div class="calc-results">
+      <div class="calc-hero sip-hero">
+        <div class="ch-grad"></div>
+        <div class="ch-body">
+          <span>${L3("परिपक्वता मूल्य", "Maturity value")}</span>
+          <div class="ch-amount">${fmtMoney(sum.maturityValue, 2)}</div>
+          <div class="ch-sub">${esc(words(sum.maturityValue))}</div>
+          <div class="ch-grid">
+            <div><span>${L3("कुल योगदान", "Total contributions")}</span><b>${fmtMoney(sum.totalContributions, 2)}</b></div>
+            <div><span>${L3("कुल ब्याज", "Total interest")}</span><b>${fmtMoney(sum.totalInterest, 2)}</b></div>
+            <div><span>${L3("प्रभावकारी वार्षिक प्रतिफल", "Effective annual yield")}</span><b>${fmtNum(sum.effectiveAnnualYield, 2)}%</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="grid stats four">
+        ${statCard({ label: L3("सुरु लगानी", "Initial lump sum"), value: fmtMoney(sum.initial, 0), sub: L3("वैकल्पिक", "optional"), icon: "◈" })}
+        ${statCard({ label: L3("अन्तिम योगदान", "Final contribution"), value: fmtMoney(lastContribution, 0), sub: L3("वृद्धिसहित", "after step-up"), icon: "↗", tone: "tone-green" })}
+        ${statCard({ label: L3("काटिएको अवधि", "Truncated tail"), value: fmtNum(sum.truncatedTailDays), sub: L3("दिन", "days"), icon: "⏱", tone: "tone-amber" })}
+        ${statCard({ label: L3("गणना आधार", "Compute by"), value: esc(a.mode === "dates" ? L3("मिति", "Dates") : L3("किस्ता", "Periods")), sub: `${fmtNum(sum.periods)} ${L3("अवधि", "periods")}`, icon: "▦" })}
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>${L3("योगदान तालिका", "Contribution schedule")}</h3>
+          <div class="row-gap">
+            <button type="button" class="btn ghost sm" id="sipCsv">⤓ ${t("csv")}</button>
+            <button type="button" class="btn ghost sm" id="sipPrint">⎙ ${t("print")}</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th scope="col">#</th><th scope="col">${L3("मिति", "Due date")}</th><th scope="col" class="r">${L3("सुरु", "Opening")}</th><th scope="col" class="r">${L3("योगदान", "Contribution")}</th><th scope="col" class="r">${L3("ब्याज", "Interest")}</th><th scope="col" class="r">${L3("बाँकी", "Closing")}</th></tr></thead>
+          <tbody>${result.rows.map(r => `<tr>
+            <td>${fmtNum(r.index)}</td>
+            <td>${esc(formatCalendarDate(r.dueDate, input.calendar, "short"))}</td>
+            <td class="r">${fmtMoney(r.opening, 2)}</td>
+            <td class="r b">${fmtMoney(r.contribution, 2)}</td>
+            <td class="r">${fmtMoney(r.interest, 2)}</td>
+            <td class="r">${fmtMoney(r.closing, 2)}</td>
+          </tr>`).join("")}</tbody>
+          <tfoot><tr><td colspan="3"><b>${t("total")}</b></td><td class="r b">${fmtMoney(sum.totalContributions - sum.initial, 2)}</td><td class="r b">${fmtMoney(sum.totalInterest, 2)}</td><td class="r b">${fmtMoney(sum.maturityValue, 2)}</td></tr></tfoot>
+        </table></div>
+        <p class="note-line">${esc(sipAssumptionText(a))}</p>
+      </div>
+    </div>`;
+    const csvRows = [
+      [L3("आवर्ती / SIP", "RD / SIP")],
+      [L3("गणना आधार", "Compute by"), a.mode],
+      [L3("सुरु लगानी", "Initial"), input.initial],
+      [L3("आवधिक योगदान", "Contribution"), input.contribution],
+      [L3("वार्षिक दर (%)", "Annual rate (%)"), input.annualRate],
+      [L3("योगदान आवृत्ति", "Contribution frequency"), input.periodsPerYear],
+      [L3("चक्रवृद्धि आवृत्ति", "Compounding frequency"), input.compoundingPerYear],
+      [L3("वार्षिक वृद्धि (%)", "Annual step-up (%)"), a.stepUpRate],
+      [L3("मान्यताहरू", "Assumptions"), sipAssumptionText(a)],
+      [],
+      ["#", "Due date", "Opening", "Contribution", "Interest", "Closing"]
+    ].concat(result.rows.map(r => [r.index, r.dueDate, r.opening.toFixed(2), r.contribution.toFixed(2), r.interest.toFixed(2), r.closing.toFixed(2)]));
+    g("sipCsv").onclick = () => downloadCsvText(toCSV(csvRows), `sip-schedule-${stamp()}.csv`);
+    g("sipPrint").onclick = () => printHtml(L3("आवर्ती / SIP", "RD / SIP"), `
+      <h2>${esc(calculatorLabel(def))}</h2>
+      <p>${L3("परिपक्वता मूल्य", "Maturity value")}: <b>${esc(fmtMoney(sum.maturityValue, 2))}</b> · ${L3("कुल योगदान", "Total contributions")}: <b>${esc(fmtMoney(sum.totalContributions, 2))}</b> · ${L3("कुल ब्याज", "Total interest")}: <b>${esc(fmtMoney(sum.totalInterest, 2))}</b></p>
+      <p>${L3("सुरु मिति", "Start date")}: <b>${esc(formatCalendarDate(input.startDate, input.calendar, "long"))}</b> · ${L3("अन्तिम मिति", "Maturity date")}: <b>${esc(formatCalendarDate(sum.maturityDate, input.calendar, "long"))}</b></p>
+      <p>${esc(sipAssumptionText(a))}</p>
+      <table class="pt"><thead><tr><th>#</th><th>${L3("मिति", "Due")}</th><th class="r">${L3("सुरु", "Opening")}</th><th class="r">${L3("योगदान", "Contribution")}</th><th class="r">${L3("ब्याज", "Interest")}</th><th class="r">${L3("बाँकी", "Closing")}</th></tr></thead>
+        <tbody>${result.rows.map(r => `<tr><td>${r.index}</td><td>${esc(formatCalendarDate(r.dueDate, input.calendar, "short"))}</td><td class="r">${esc(fmtMoney(r.opening, 2))}</td><td class="r">${esc(fmtMoney(r.contribution, 2))}</td><td class="r">${esc(fmtMoney(r.interest, 2))}</td><td class="r">${esc(fmtMoney(r.closing, 2))}</td></tr>`).join("")}</tbody>
+      </table>`, { wide: true });
+  };
+  const run = () => {
+    const input = readSipForm();
+    const out = g("sipOut");
+    const hint = g("sipStartHint");
+    if (hint) hint.textContent = emiDateHint(input || S.calcHub.sip);
+    if (!input) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(L3("मान्य रकम, दर, अवधि र मिति हाल्नुहोस्।", "Enter a valid amount, rate, term and date."))}</p></div>`;
+      return;
+    }
+    const dueDates = buildContributionDueDates(input.startDate, input.calendar, input.periods, input.periodsPerYear, input.timing);
+    if (dueDates.length !== input.periods) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(L3("मिति तालिका बनाउन सकिएन।", "Could not build the due-date schedule."))}</p></div>`;
+      return;
+    }
+    let result;
+    try {
+      result = FINANCE_CALC.recurringDepositSchedule({ ...input, dueDates });
+    } catch (err) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(err.message)}</p></div>`;
+      return;
+    }
+    renderSipResult(out, input, result);
+  };
+  const onModeChange = () => {
+    readSipForm();
+    const periodsMode = g("sipMode").value === "periods";
+    g("sipN").disabled = !periodsMode;
+    g("sipEnd").disabled = periodsMode;
+    run();
+  };
+  const onCalendarChange = () => {
+    const oldCal = S.calcHub.sip && S.calcHub.sip.calendar === "ad" ? "ad" : "bs";
+    const newCal = g("sipCal").value;
+    g("sipStart").value = convertCalendarInputValue(g("sipStart").value, oldCal, newCal);
+    g("sipEnd").value = convertCalendarInputValue(g("sipEnd").value, oldCal, newCal);
+    run();
+  };
+  ["sipInitial", "sipPmt", "sipRate", "sipN", "sipStep"].forEach(id => g(id).addEventListener("input", debounce(run, 250)));
+  ["sipStart", "sipEnd"].forEach(id => g(id).addEventListener("input", debounce(run, 250)));
+  ["sipFreq", "sipComp", "sipConv", "sipTiming"].forEach(id => g(id).addEventListener("change", run));
+  g("sipMode").addEventListener("change", onModeChange);
+  g("sipCal").addEventListener("change", onCalendarChange);
+  g("sipGo").onclick = run;
+  g("sipReset").onclick = () => { S.calcHub.sip = defaultSipInput(); S.calcHub.selectedScenarioId = null; render(); };
+  run();
+}
+
+function renderGoalCalculator(container, def) {
+  const d = sanitizeGoalInput(S.calcHub.goal) || defaultGoalInput();
+  S.calcHub.goal = d;
+  const opt = (v, label, sel) => `<option value="${v}" ${String(sel) === String(v) ? "selected" : ""}>${esc(label)}</option>`;
+  container.innerHTML = `
+  <div class="card calc-card">
+    <div class="card-head"><h3>${def.icon} ${esc(calculatorLabel(def))}</h3><span class="chip soft">${d.calendar === "bs" ? "BS" : "AD"}</span></div>
+    <div class="field-row">
+      <div class="field"><label>${L3("के निकाल्ने?", "Solve for")}</label>
+        <select id="goalMode" class="input">${opt("fv", L3("भविष्य मूल्य", "Future value"), d.mode)}${opt("pv", L3("आवश्यक वर्तमान मूल्य", "Required present value"), d.mode)}${opt("cagr", "CAGR", d.mode)}${opt("pmt", L3("आवश्यक योगदान", "Required contribution"), d.mode)}</select>
+        <small class="hint" id="goalModeHint">${esc(goalModeHint(d.mode))}</small>
+      </div>
+      <div class="field"><label>${L3("पात्रो", "Calendar")}</label>
+        <select id="goalCal" class="input">${opt("bs", "BS / " + L3("वि.सं.", "Bikram Sambat"), d.calendar)}${opt("ad", "AD / " + L3("ई.सं.", "Gregorian"), d.calendar)}</select>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("वर्तमान मूल्य", "Present value")}</label><input id="goalPv" class="input amt big" inputmode="decimal" value="${esc(d.presentValue)}"></div>
+      <div class="field"><label>${L3("लक्ष्य रकम", "Target future value")}</label><input id="goalTarget" class="input amt big" inputmode="decimal" value="${esc(d.targetValue)}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("वार्षिक प्रतिफल (%)", "Annual return (%)")}</label><input id="goalRate" class="input" inputmode="decimal" value="${esc(d.annualRate)}"></div>
+      <div class="field"><label>${L3("मुद्रास्फीति (%)", "Inflation (%)")}</label><input id="goalInflation" class="input" inputmode="decimal" value="${esc(d.inflationRate)}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("वर्ष", "Years")}</label><input id="goalYears" class="input" inputmode="numeric" value="${esc(d.years)}"></div>
+      <div class="field"><label>${L3("आवधिक योगदान", "Periodic contribution")}</label><input id="goalPmt" class="input" inputmode="decimal" value="${esc(d.contribution)}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("योगदान आवृत्ति", "Contribution frequency")}</label>
+        <select id="goalFreq" class="input">${opt(12, L3("मासिक", "Monthly"), d.periodsPerYear)}${opt(4, L3("त्रैमासिक", "Quarterly"), d.periodsPerYear)}${opt(2, L3("अर्धवार्षिक", "Half-yearly"), d.periodsPerYear)}${opt(1, L3("वार्षिक", "Yearly"), d.periodsPerYear)}</select>
+      </div>
+      <div class="field"><label>${L3("योगदान समय", "Contribution timing")}</label>
+        <select id="goalTiming" class="input">${opt("end", L3("अवधिको अन्त्यमा", "End"), d.timing)}${opt("begin", L3("अवधिको सुरुमा", "Beginning"), d.timing)}</select>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("दर रूपान्तरण", "Rate conversion")}</label>
+        <select id="goalConv" class="input">${opt("nominal", L3("नाममात्र", "Nominal"), d.rateConversion)}${opt("effective", L3("प्रभावकारी", "Effective"), d.rateConversion)}</select>
+      </div>
+      <div class="field"><label>${L3("सुरु मिति", "Start date")}</label>
+        <input id="goalStart" class="input" value="${esc(d.startDate)}" placeholder="YYYY-MM-DD" autocomplete="off">
+        <small class="hint" id="goalStartHint">${esc(emiDateHint(d))}</small>
+      </div>
+    </div>
+    <div class="calc-actions">
+      <button type="button" class="btn primary" id="goalGo">= ${L3("गणना गर्नुहोस्", "Calculate")}</button>
+      <button type="button" class="btn ghost" id="goalReset">↺ ${t("reset")}</button>
+    </div>
+  </div>
+  <div id="goalOut" aria-live="polite"></div>`;
+
+  const g = id => $("#" + id, container);
+  const readGoalForm = () => {
+    const raw = {
+      mode: g("goalMode").value,
+      presentValue: g("goalPv").value ? parseAmount(g("goalPv").value) : 0,
+      targetValue: g("goalTarget").value ? parseAmount(g("goalTarget").value) : 0,
+      annualRate: parseFloat(toEnDigits(g("goalRate").value)),
+      inflationRate: g("goalInflation").value ? parseFloat(toEnDigits(g("goalInflation").value)) : 0,
+      years: parseInt(toEnDigits(g("goalYears").value), 10),
+      contribution: g("goalPmt").value ? parseAmount(g("goalPmt").value) : 0,
+      periodsPerYear: parseInt(g("goalFreq").value, 10),
+      rateConversion: g("goalConv").value,
+      timing: g("goalTiming").value,
+      calendar: g("goalCal").value,
+      startDate: g("goalStart").value.trim()
+    };
+    S.calcHub.goal = sanitizeGoalInput(raw) || raw;
+    return sanitizeGoalInput(raw);
+  };
+  const renderGoalResult = (out, input, projection, solvedValue, solvedLabel) => {
+    const sum = projection.summary, a = projection.assumptions;
+    const isCagr = input.mode === "cagr";
+    const solvedDisplay = isCagr ? fmtNum(solvedValue, 2) + "%" : fmtMoney(solvedValue, 2);
+    out.innerHTML = `
+    <div class="calc-results">
+      <div class="calc-hero goal-hero">
+        <div class="ch-grad"></div>
+        <div class="ch-body">
+          <span>${esc(solvedLabel)}</span>
+          <div class="ch-amount">${esc(solvedDisplay)}</div>
+          <div class="ch-sub">${isCagr ? esc(L3("आवश्यक वार्षिक वृद्धि", "required annual growth")) : esc(words(solvedValue))}</div>
+          <div class="ch-grid">
+            <div><span>${L3("नाममात्र भविष्य मूल्य", "Nominal future value")}</span><b>${fmtMoney(sum.nominalFutureValue, 2)}</b></div>
+            <div><span>${L3("वास्तविक मूल्य", "Inflation-adjusted value")}</span><b>${fmtMoney(sum.realFutureValue, 2)}</b></div>
+            <div><span>${L3("खाडल / बचत", "Gap / surplus")}</span><b>${fmtMoney(sum.gap, 2)}</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="grid stats four">
+        ${statCard({ label: L3("प्रभावकारी वार्षिक दर", "Effective annual rate"), value: fmtNum(sum.effectiveAnnualRate, 2) + "%", sub: `${L3("दर", "Rate")} ${fmtNum(input.annualRate, 2)}%`, icon: "%", tone: "tone-green" })}
+        ${statCard({ label: L3("वास्तविक प्रतिफल", "Real return"), value: fmtNum(sum.realReturn, 2) + "%", sub: L3("मुद्रास्फीतिपछि", "after inflation"), icon: "◈" })}
+        ${statCard({ label: L3("मुद्रास्फीति", "Inflation"), value: fmtNum(input.inflationRate, 2) + "%", sub: `${fmtNum(input.years)} ${L3("वर्ष", "years")}`, icon: "↑", tone: "tone-rose" })}
+        ${statCard({ label: L3("योगदान", "Contribution"), value: fmtMoney(input.contribution, 0), sub: `${fmtNum(input.periodsPerYear)}× / ${L3("वर्ष", "year")}`, icon: "↗", tone: "tone-amber" })}
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>${L3("वार्षिक प्रक्षेपण", "Annual projection")}</h3>
+          <div class="row-gap">
+            <button type="button" class="btn ghost sm" id="goalCsv">⤓ ${t("csv")}</button>
+            <button type="button" class="btn ghost sm" id="goalPrint">⎙ ${t("print")}</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th scope="col">${L3("वर्ष", "Year")}</th><th scope="col" class="r">${L3("सुरु", "Opening")}</th><th scope="col" class="r">${L3("योगदान", "Contributions")}</th><th scope="col" class="r">${L3("वृद्धि", "Growth")}</th><th scope="col" class="r">${L3("अन्त्य", "Closing")}</th><th scope="col" class="r">${L3("वास्तविक", "Real")}</th></tr></thead>
+          <tbody>${projection.rows.map(r => `<tr>
+            <td>${esc(r.label)}</td>
+            <td class="r">${fmtMoney(r.opening, 2)}</td>
+            <td class="r">${fmtMoney(r.contributions, 2)}</td>
+            <td class="r">${fmtMoney(r.interest, 2)}</td>
+            <td class="r b">${fmtMoney(r.closing, 2)}</td>
+            <td class="r">${fmtMoney(r.realClosing, 2)}</td>
+          </tr>`).join("")}</tbody>
+        </table></div>
+        <p class="note-line">${esc(goalAssumptionText(a))}</p>
+      </div>
+    </div>`;
+    const csvRows = [
+      [L3("लक्ष्य योजना", "Goal planner")],
+      [L3("के निकाल्ने?", "Solve for"), solvedLabel],
+      [L3("नतिजा", "Result"), solvedDisplay],
+      [L3("वर्तमान मूल्य", "Present value"), input.presentValue],
+      [L3("लक्ष्य रकम", "Target"), input.targetValue],
+      [L3("वार्षिक प्रतिफल (%)", "Annual return (%)"), input.annualRate],
+      [L3("मुद्रास्फीति (%)", "Inflation (%)"), input.inflationRate],
+      [L3("वर्ष", "Years"), input.years],
+      [L3("योगदान", "Contribution"), input.contribution],
+      [L3("मान्यताहरू", "Assumptions"), goalAssumptionText(a)],
+      [],
+      ["Year", "Opening", "Contributions", "Growth", "Closing", "Real"]
+    ].concat(projection.rows.map(r => [r.label, r.opening.toFixed(2), r.contributions.toFixed(2), r.interest.toFixed(2), r.closing.toFixed(2), r.realClosing.toFixed(2)]));
+    g("goalCsv").onclick = () => downloadCsvText(toCSV(csvRows), `goal-projection-${stamp()}.csv`);
+    g("goalPrint").onclick = () => printHtml(L3("लक्ष्य योजना", "Goal planner"), `
+      <h2>${esc(calculatorLabel(def))}</h2>
+      <p>${esc(solvedLabel)}: <b>${esc(solvedDisplay)}</b></p>
+      <p>${L3("नाममात्र भविष्य मूल्य", "Nominal future value")}: <b>${esc(fmtMoney(sum.nominalFutureValue, 2))}</b> · ${L3("वास्तविक मूल्य", "Real value")}: <b>${esc(fmtMoney(sum.realFutureValue, 2))}</b> · ${L3("खाडल / बचत", "Gap / surplus")}: <b>${esc(fmtMoney(sum.gap, 2))}</b></p>
+      <p>${L3("सुरु मिति", "Start date")}: <b>${esc(formatCalendarDate(input.startDate, input.calendar, "long"))}</b> · ${L3("वर्ष", "Years")}: <b>${esc(fmtNum(input.years))}</b></p>
+      <p>${esc(goalAssumptionText(a))}</p>
+      <table class="pt"><thead><tr><th>${L3("वर्ष", "Year")}</th><th class="r">${L3("सुरु", "Opening")}</th><th class="r">${L3("योगदान", "Contributions")}</th><th class="r">${L3("वृद्धि", "Growth")}</th><th class="r">${L3("अन्त्य", "Closing")}</th><th class="r">${L3("वास्तविक", "Real")}</th></tr></thead>
+        <tbody>${projection.rows.map(r => `<tr><td>${esc(r.label)}</td><td class="r">${esc(fmtMoney(r.opening, 2))}</td><td class="r">${esc(fmtMoney(r.contributions, 2))}</td><td class="r">${esc(fmtMoney(r.interest, 2))}</td><td class="r">${esc(fmtMoney(r.closing, 2))}</td><td class="r">${esc(fmtMoney(r.realClosing, 2))}</td></tr>`).join("")}</tbody>
+      </table>`, { wide: true });
+  };
+  const run = () => {
+    const input = readGoalForm();
+    const out = g("goalOut");
+    const hint = g("goalStartHint");
+    const modeHint = g("goalModeHint");
+    if (hint) hint.textContent = emiDateHint(input || S.calcHub.goal);
+    if (modeHint) modeHint.textContent = goalModeHint(g("goalMode").value);
+    if (!input) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(L3("मान्य रकम, दर, वर्ष र मिति हाल्नुहोस्।", "Enter a valid amount, rate, years and date."))}</p></div>`;
+      return;
+    }
+    const yearLabels = buildGoalYearLabels(input.startDate, input.calendar, input.years);
+    let projection, solvedValue;
+    try {
+      projection = FINANCE_CALC.goalProjection({ ...input, yearLabels });
+      if (input.mode === "fv") solvedValue = FINANCE_CALC.solveFutureValue({ ...input, yearLabels });
+      else if (input.mode === "pv") solvedValue = FINANCE_CALC.solvePresentValue(input);
+      else if (input.mode === "cagr") solvedValue = FINANCE_CALC.solveCagr({ presentValue: input.presentValue, futureValue: input.targetValue, years: input.years });
+      else solvedValue = FINANCE_CALC.solveRequiredContribution(input);
+    } catch (err) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(err.message)}</p></div>`;
+      return;
+    }
+    renderGoalResult(out, input, projection, solvedValue, goalModeLabel(input.mode));
+  };
+  const onCalendarChange = () => {
+    const oldCal = S.calcHub.goal && S.calcHub.goal.calendar === "ad" ? "ad" : "bs";
+    const newCal = g("goalCal").value;
+    g("goalStart").value = convertCalendarInputValue(g("goalStart").value, oldCal, newCal);
+    run();
+  };
+  ["goalPv", "goalTarget", "goalRate", "goalInflation", "goalYears", "goalPmt"].forEach(id => g(id).addEventListener("input", debounce(run, 250)));
+  g("goalStart").addEventListener("input", debounce(run, 250));
+  ["goalFreq", "goalConv", "goalTiming"].forEach(id => g(id).addEventListener("change", run));
+  g("goalMode").addEventListener("change", run);
+  g("goalCal").addEventListener("change", onCalendarChange);
+  g("goalGo").onclick = run;
+  g("goalReset").onclick = () => { S.calcHub.goal = defaultGoalInput(); S.calcHub.selectedScenarioId = null; render(); };
+  run();
+}
+
+function renderPlannedCalculator(container, def) {
+  container.innerHTML = `
+  <div class="card calc-card planned-card">
+    <div class="card-head"><h3>${def.icon} ${esc(calculatorLabel(def))}</h3><span class="chip soft">${L3("चरण", "Phase")} ${def.phase}</span></div>
+    <p class="pad">${L3("यो क्याल्कुलेटर अर्को चरणमा थपिनेछ। अहिले मुद्दती ब्याज र कर्जा / ईएमआई क्याल्कुलेटर प्रयोग गर्नुहोस्।", "This calculator is planned for a later phase. Use the FD interest and Loan / EMI calculators for now.")}</p>
+  </div>`;
+}
+function emiDateHint(d) {
+  if (d.calendar === "bs") return L3("वि.सं. २०००–२१९९ · 2082-01-01", "BS 2000–2199 · 2082-01-01");
+  return L3("ए.डी. १९००–२२०० · 2026-01-31", "AD 1900–2200 · 2026-01-31");
+}
+function emiAssumptionText(a) {
+  const rateBasis = a.rateConversion === "effective"
+    ? L3("प्रभावकारी आवधिक दर", "effective periodic rate")
+    : L3("वार्षिक दर ÷ वर्षमा अवधि", "annual rate ÷ periods per year");
+  const timing = a.timing === "advance"
+    ? L3("पहिलो किस्ता सुरु मितिमा", "first instalment on start date")
+    : L3("पहिलो किस्ता पहिलो अवधिको अन्त्यमा", "first instalment at end of first period");
+  const rounding = L3("प्रति पङ्क्ति २ दशमलव; अन्तिम किस्ता समायोजित", "2 decimals per row; final instalment adjusted");
+  return rateBasis + " · " + timing + " · " + (a.calendar === "bs" ? "BS" : "AD") + " · " + rounding;
+}
+function renderEmiCalculator(container, def) {
+  const d = sanitizeEmiInput(S.calcHub.emi) || defaultEmiInput();
+  S.calcHub.emi = d;
+  const opt = (v, label, sel) => `<option value="${v}" ${String(sel) === String(v) ? "selected" : ""}>${esc(label)}</option>`;
+  container.innerHTML = `
+  <div class="card calc-card">
+    <div class="card-head"><h3>${def.icon} ${esc(calculatorLabel(def))}</h3><span class="chip soft">${d.calendar === "bs" ? "BS" : "AD"}</span></div>
+    <div class="field-row">
+      <div class="field"><label>${L3("साँवा (रु.)", "Principal (Rs)")}</label><input id="emiP" class="input amt big" inputmode="decimal" value="${esc(d.principal)}"></div>
+      <div class="field"><label>${L3("वार्षिक दर (%)", "Annual rate (%)")}</label><input id="emiR" class="input" inputmode="decimal" value="${esc(d.annualRate)}"></div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("किस्ता संख्या", "Number of instalments")}</label><input id="emiN" class="input" inputmode="numeric" value="${esc(d.periods)}"></div>
+      <div class="field"><label>${L3("भुक्तानी आवृत्ति", "Payment frequency")}</label>
+        <select id="emiFreq" class="input">${opt(12, L3("मासिक", "Monthly"), d.periodsPerYear)}${opt(4, L3("त्रैमासिक", "Quarterly"), d.periodsPerYear)}${opt(2, L3("अर्धवार्षिक", "Half-yearly"), d.periodsPerYear)}${opt(1, L3("वार्षिक", "Yearly"), d.periodsPerYear)}</select>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("दर रूपान्तरण", "Rate conversion")}</label>
+        <select id="emiConv" class="input">${opt("nominal", L3("नाममात्र (वार्षिक ÷ अवधि)", "Nominal (annual ÷ periods)"), d.rateConversion)}${opt("effective", L3("प्रभावकारी आवधिक", "Effective periodic"), d.rateConversion)}</select>
+      </div>
+      <div class="field"><label>${L3("भुक्तानी समय", "Payment timing")}</label>
+        <select id="emiTiming" class="input">${opt("arrears", L3("अवधिको अन्त्यमा", "Arrears / end"), d.timing)}${opt("advance", L3("सुरु मितिमा अग्रिम", "Advance / start"), d.timing)}</select>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("पात्रो", "Calendar")}</label>
+        <select id="emiCal" class="input">${opt("bs", "BS / " + L3("वि.सं.", "Bikram Sambat"), d.calendar)}${opt("ad", "AD / " + L3("ई.सं.", "Gregorian"), d.calendar)}</select>
+      </div>
+      <div class="field"><label>${L3("सुरु मिति", "Start date")}</label>
+        <input id="emiStart" class="input" value="${esc(d.startDate)}" placeholder="YYYY-MM-DD" autocomplete="off">
+        <small class="hint" id="emiStartHint">${esc(emiDateHint(d))}</small>
+      </div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>${L3("अग्रिम शुल्क (वैकल्पिक)", "Upfront fee (optional)")}</label><input id="emiFee" class="input" inputmode="decimal" value="${esc(d.fee)}"></div>
+      <div class="field"><label>${L3("अनुमान", "Estimate")}</label><p class="hint inline">${L3("बैंकको उद्धरण होइन। शुल्क APR मा समावेश छैन।", "Not a bank quote. Fee is excluded from APR.")}</p></div>
+    </div>
+    <div class="calc-actions">
+      <button class="btn primary" id="emiGo">= ${L3("गणना गर्नुहोस्", "Calculate")}</button>
+      <button class="btn ghost" id="emiReset">↺ ${t("reset")}</button>
+    </div>
+  </div>
+  <div id="emiOut" aria-live="polite"></div>`;
+
+  const g = id => $("#" + id, container);
+  const readEmiForm = () => {
+    const raw = {
+      principal: parseAmount(g("emiP").value),
+      annualRate: parseFloat(toEnDigits(g("emiR").value)),
+      periods: parseInt(toEnDigits(g("emiN").value), 10),
+      periodsPerYear: parseInt(g("emiFreq").value, 10),
+      rateConversion: g("emiConv").value,
+      timing: g("emiTiming").value,
+      calendar: g("emiCal").value,
+      startDate: g("emiStart").value.trim(),
+      fee: g("emiFee").value ? parseAmount(g("emiFee").value) : 0
+    };
+    S.calcHub.emi = sanitizeEmiInput(raw) || raw;
+    return sanitizeEmiInput(raw);
+  };
+  const renderEmiResult = (out, input, result) => {
+    const s = result.summary, a = result.assumptions;
+    const payoff = formatCalendarDate(s.payoffDate, input.calendar, "short");
+    out.innerHTML = `
+    <div class="calc-results">
+      <div class="calc-hero emi-hero">
+        <div class="ch-grad"></div>
+        <div class="ch-body">
+          <span>${L3("नियमित किस्ता", "Regular instalment")}</span>
+          <div class="ch-amount">${fmtMoney(s.regularPayment, 2)}</div>
+          <div class="ch-sub">${esc(words(s.regularPayment))}</div>
+          <div class="ch-grid">
+            <div><span>${L3("कुल ब्याज", "Total interest")}</span><b>${fmtMoney(s.totalInterest, 2)}</b></div>
+            <div><span>${L3("कुल भुक्तानी", "Total paid")}</span><b>${fmtMoney(s.totalPaid, 2)}</b></div>
+            <div><span>${L3("अन्तिम मिति", "Payoff date")}</span><b>${esc(payoff)}</b></div>
+          </div>
+        </div>
+      </div>
+      <div class="grid stats four">
+        ${statCard({ label: L3("प्रभावकारी वार्षिक दर", "Effective annual rate"), value: fmtNum(s.effectiveAnnualRate, 2) + "%", sub: `${L3("दर", "Rate")} ${fmtNum(input.annualRate, 2)}%`, icon: "%", tone: "tone-green" })}
+        ${statCard({ label: L3("कुल साँवा", "Principal repaid"), value: fmtMoney(s.totalPrincipal, 0), sub: `${fmtNum(input.periods)} ${L3("किस्ता", "instalments")}`, icon: "₨" })}
+        ${statCard({ label: L3("अग्रिम शुल्क", "Upfront fee"), value: fmtMoney(s.fee, 0), sub: L3("APR बाहिर", "excluded from APR"), icon: "−", tone: "tone-rose" })}
+        ${statCard({ label: L3("अन्तिम मौज्दात", "Final balance"), value: fmtMoney(s.finalBalance, 2), sub: L3("शून्य हुनुपर्छ", "should be zero"), icon: "✓", tone: "tone-amber" })}
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>${L3("किस्ता तालिका", "Amortisation schedule")}</h3>
+          <div class="row-gap">
+            <button class="btn ghost sm" id="emiCsv">⤓ ${t("csv")}</button>
+            <button class="btn ghost sm" id="emiPrint">⎙ ${t("print")}</button>
+          </div>
+        </div>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>#</th><th>${L3("मिति", "Due date")}</th><th class="r">${L3("सुरु मौज्दात", "Opening")}</th><th class="r">${L3("ब्याज", "Interest")}</th><th class="r">${L3("किस्ता", "Payment")}</th><th class="r">${L3("साँवा", "Principal")}</th><th class="r">${L3("बाँकी", "Closing")}</th></tr></thead>
+          <tbody>${result.rows.map(r => `<tr>
+            <td>${fmtNum(r.index)}</td>
+            <td>${esc(formatCalendarDate(r.dueDate, input.calendar, "short"))}</td>
+            <td class="r">${fmtMoney(r.opening, 2)}</td>
+            <td class="r">${fmtMoney(r.interest, 2)}</td>
+            <td class="r b">${fmtMoney(r.payment, 2)}</td>
+            <td class="r">${fmtMoney(r.principal, 2)}</td>
+            <td class="r">${fmtMoney(r.closing, 2)}</td>
+          </tr>`).join("")}</tbody>
+          <tfoot><tr><td colspan="3"><b>${t("total")}</b></td><td class="r b">${fmtMoney(s.totalInterest, 2)}</td><td class="r b">${fmtMoney(s.totalPaid, 2)}</td><td class="r b">${fmtMoney(s.totalPrincipal, 2)}</td><td class="r b">${fmtMoney(s.finalBalance, 2)}</td></tr></tfoot>
+        </table></div>
+        <p class="note-line">${esc(emiAssumptionText(a))}</p>
+      </div>
+    </div>`;
+    const csvRows = [
+      [L3("कर्जा / ईएमआई", "Loan / EMI")],
+      [L3("साँवा", "Principal"), input.principal],
+      [L3("वार्षिक दर (%)", "Annual rate (%)"), input.annualRate],
+      [L3("किस्ता", "Instalments"), input.periods],
+      [L3("पात्रो", "Calendar"), input.calendar.toUpperCase()],
+      [L3("सुरु मिति", "Start date"), input.startDate],
+      [L3("दर रूपान्तरण", "Rate conversion"), a.rateConversion],
+      [L3("भुक्तानी समय", "Timing"), a.timing],
+      [L3("मान्यताहरू", "Assumptions"), emiAssumptionText(a)],
+      [],
+      ["#", "Due date", "Opening", "Interest", "Payment", "Principal", "Closing"]
+    ].concat(result.rows.map(r => [r.index, r.dueDate, r.opening.toFixed(2), r.interest.toFixed(2), r.payment.toFixed(2), r.principal.toFixed(2), r.closing.toFixed(2)]));
+    g("emiCsv").onclick = () => downloadCsvText(toCSV(csvRows), `emi-schedule-${stamp()}.csv`);
+    g("emiPrint").onclick = () => printHtml(L3("कर्जा / ईएमआई", "Loan / EMI"), `
+      <h2>${esc(calculatorLabel(def))}</h2>
+      <p>${L3("साँवा", "Principal")}: <b>${esc(fmtMoney(input.principal, 2))}</b> · ${L3("दर", "Rate")}: <b>${esc(fmtNum(input.annualRate, 2))}%</b> · ${esc(fmtNum(input.periods))} ${L3("किस्ता", "instalments")}</p>
+      <p>${L3("नियमित किस्ता", "Regular instalment")}: <b>${esc(fmtMoney(s.regularPayment, 2))}</b> · ${L3("कुल ब्याज", "Total interest")}: <b>${esc(fmtMoney(s.totalInterest, 2))}</b></p>
+      <p>${L3("सुरु मिति", "Start date")}: <b>${esc(formatCalendarDate(input.startDate, input.calendar, "long"))}</b> · ${L3("अन्तिम मिति", "Payoff date")}: <b>${esc(formatCalendarDate(s.payoffDate, input.calendar, "long"))}</b></p>
+      <p>${esc(emiAssumptionText(a))}</p>
+      <table class="pt"><thead><tr><th>#</th><th>${L3("मिति", "Due")}</th><th class="r">${L3("सुरु", "Opening")}</th><th class="r">${L3("ब्याज", "Interest")}</th><th class="r">${L3("किस्ता", "Payment")}</th><th class="r">${L3("साँवा", "Principal")}</th><th class="r">${L3("बाँकी", "Closing")}</th></tr></thead>
+        <tbody>${result.rows.map(r => `<tr><td>${r.index}</td><td>${esc(formatCalendarDate(r.dueDate, input.calendar, "short"))}</td><td class="r">${esc(fmtMoney(r.opening, 2))}</td><td class="r">${esc(fmtMoney(r.interest, 2))}</td><td class="r">${esc(fmtMoney(r.payment, 2))}</td><td class="r">${esc(fmtMoney(r.principal, 2))}</td><td class="r">${esc(fmtMoney(r.closing, 2))}</td></tr>`).join("")}</tbody>
+      </table>`, { wide: true });
+  };
+  const run = () => {
+    const input = readEmiForm();
+    const out = g("emiOut");
+    const hint = g("emiStartHint");
+    if (hint) hint.textContent = emiDateHint(input || S.calcHub.emi);
+    if (!input) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(L3("मान्य रकम, दर, अवधि र मिति हाल्नुहोस्।", "Enter a valid amount, rate, term and date."))}</p></div>`;
+      return;
+    }
+    const dueDates = buildEmiDueDates(input.startDate, input.calendar, input.periods, input.periodsPerYear, input.timing);
+    if (dueDates.length !== input.periods) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(L3("मिति तालिका बनाउन सकिएन।", "Could not build the due-date schedule."))}</p></div>`;
+      return;
+    }
+    let result;
+    try {
+      result = FINANCE_CALC.emiSchedule({ ...input, dueDates });
+    } catch (err) {
+      out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(err.message)}</p></div>`;
+      return;
+    }
+    renderEmiResult(out, input, result);
+  };
+  const onCalendarChange = () => {
+    const oldCal = S.calcHub.emi && S.calcHub.emi.calendar === "ad" ? "ad" : "bs";
+    const newCal = g("emiCal").value;
+    const parsed = parseCalendarDate(g("emiStart").value.trim(), oldCal);
+    let next = parsed ? utcToCalendarDate(calendarDateToUtc(parsed, oldCal), newCal) : null;
+    if (!next) {
+      next = newCal === "bs"
+        ? parseCalendarDate(bsKey(todayBs().y, todayBs().m, todayBs().d), "bs")
+        : parseCalendarDate(todayAdKey(), "ad");
+    }
+    g("emiStart").value = calendarDateKey(next, newCal);
+    run();
+  };
+  ["emiP", "emiR", "emiN", "emiFee"].forEach(id => g(id).addEventListener("input", debounce(run, 250)));
+  g("emiStart").addEventListener("input", debounce(run, 250));
+  ["emiFreq", "emiConv", "emiTiming"].forEach(id => g(id).addEventListener("change", run));
+  g("emiCal").addEventListener("change", onCalendarChange);
+  g("emiGo").onclick = run;
+  g("emiReset").onclick = () => { S.calcHub.emi = defaultEmiInput(); S.calcHub.selectedScenarioId = null; render(); };
+  run();
+}
+
+function renderFdInterestCalculator(container, def) {
   const tb = todayBs();
   const c = S.calc;
   if (!c.from) c.from = { y: tb.y - 1, m: tb.m, d: tb.d };
   if (!c.to) c.to = { ...tb };
-  view.innerHTML = `
+  container.innerHTML = `
   <div class="card calc-card">
-    <div class="card-head"><h3>÷ ${t("calculator")}</h3><span class="chip soft">BS → BS</span></div>
+    <div class="card-head"><h3>÷ ${t("fdInterestTab")}</h3><span class="chip soft">BS → BS</span></div>
     <div class="field">
       <label>${t("principalAmount")}</label>
       <input id="cP" class="input amt big" inputmode="decimal" value="${c.principal}">
@@ -3063,17 +4193,18 @@ function renderCalculator(view) {
       <button class="btn ghost" id="cToFd">+ ${t("addFD")}</button>
     </div>
   </div>
-  <div id="calcOut"></div>`;
+  <div id="calcOut" aria-live="polite"></div>`;
 
-  const g = id => $("#" + id);
-  const fromF = wireBsField(view, "cFrom", () => run());
-  const toF = wireBsField(view, "cTo", () => run());
-  $$(".quick-amounts [data-v]", view).forEach(b => b.onclick = () => { g("cP").value = +g("cP").value + +b.dataset.v; run(); });
-  $$(".quick-amounts [data-r]", view).forEach(b => b.onclick = () => { g("cR").value = b.dataset.r; run(); });
+  const g = id => $("#" + id, container);
+  const fromF = wireBsField(container, "cFrom", () => run());
+  const toF = wireBsField(container, "cTo", () => run());
+  $$(".quick-amounts [data-v]", container).forEach(b => b.onclick = () => { g("cP").value = +g("cP").value + +b.dataset.v; run(); });
+  $$(".quick-amounts [data-r]", container).forEach(b => b.onclick = () => { g("cR").value = b.dataset.r; run(); });
   ["cP", "cR", "cMode"].forEach(id => g(id).addEventListener("input", debounce(run, 250)));
   g("cMode").addEventListener("change", run);
   g("cType").addEventListener("change", () => { run(); });
-  g("cReset").onclick = () => { S.calc = { principal: 100000, rate: 10, from: { y: tb.y - 1, m: tb.m, d: tb.d }, to: { ...tb }, compounding: "simple", holderType: "individual" }; render(); };
+  g("cReset").onclick = () => { S.calc = defaultFdInterestState(); S.calcHub.selectedScenarioId = null; render(); };
+  g("cGo").onclick = run;
   g("cToFd").onclick = () => {
     const P = parseAmount(g("cP").value), r = parseFloat(g("cR").value) || 0;
     const f = fromF.get(), tt = toF.get();
@@ -3165,8 +4296,8 @@ function renderCalculator(view) {
 
     const csvRows = [[t("principal"), t("rate"), "From", "To", "Days", "Interest", "Cumulative"]]
       .concat(rows.map(x => [P, r, bsKey(x.from.y, x.from.m, x.from.d), bsKey(x.to.y, x.to.m, x.to.d), x.days, x.int.toFixed(2), x.cum.toFixed(2)]));
-    $("#cCsv").onclick = () => downloadCsvText(toCSV(csvRows), `fd-interest-${stamp()}.csv`);
-    $("#cPrint").onclick = () => printHtml(t("calculator"), `
+    g("cCsv").onclick = () => downloadCsvText(toCSV(csvRows), `fd-interest-${stamp()}.csv`);
+    g("cPrint").onclick = () => printHtml(t("fdInterestTab"), `
       <h2>${t("computeInterest")}</h2>
       <p>${t("principalAmount")}: <b>${fmtMoney(P, 2)}</b> · ${t("rate")}: <b>${fmtNum(r, 2)}%</b> · ${mode}</p>
       <p>${t("from")}: <b>${formatBs(f.y, f.m, f.d, "long")}</b> · ${t("to")}: <b>${formatBs(tt.y, tt.m, tt.d, "long")}</b> · ${fmtNum(days)} days</p>
@@ -3176,6 +4307,7 @@ function renderCalculator(view) {
       <p>${words(total)}</p>`);
   }
 }
+
 
 /* ---------------- BS calendar ---------------- */
 function renderCalendar(view) {
@@ -6165,9 +7297,13 @@ async function restoreEncrypted(data, filename) {
     const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(data.iv) }, key, unb64(data.data));
     const payload = JSON.parse(new TextDecoder().decode(pt));
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.deposits)) throw new Error("not an FD Manager backup");
+    const scenarioCount = Array.isArray(payload.calcScenarios) ? payload.calcScenarios.length : 0;
     const ok = await confirmDialog({
       title: t("restore"), confirmText: t("restore"),
-      message: L3(`${toNeDigits(payload.deposits.length)} निक्षेप भेटियो — मर्ज गर्ने?`, `${payload.deposits.length} deposits found — merge them?`)
+      message: L3(
+        `${toNeDigits(payload.deposits.length)} निक्षेप · ${toNeDigits(scenarioCount)} परिदृश्य भेटियो — मर्ज गर्ने?`,
+        `${payload.deposits.length} deposits · ${scenarioCount} calculator scenarios found — merge them?`
+      )
     });
     if (!ok) return;
     const list = payload.deposits.map(normalizeDep);
@@ -6175,7 +7311,7 @@ async function restoreEncrypted(data, filename) {
     await Store.commit(ops);
     applyBackupState(next);
     await logAudit("restore_encrypted", `${list.length} deposits`);
-    toast("🔓 " + L3("पुनःस्थापना भयो", "Restored") + " · " + fmtNum(list.length), { type: "success" });
+    toast("🔓 " + L3("पुनःस्थापना भयो", "Restored") + " · " + fmtNum(list.length) + " " + t("fdCount") + " · " + fmtNum(Math.min(scenarioCount, 100)) + " " + L3("परिदृश्य", "scenarios"), { type: "success" });
   } catch (e) {
     toast(L3("पासवर्ड मिलेन वा फाइल बिग्रियो", "Wrong password or corrupted file") + ": " + e.message, { type: "error", duration: 5000 });
   }
@@ -7545,6 +8681,7 @@ const MODE_MAP = {
 /** Does this look like our own backup? */
 function isNativeBackup(d) {
   const arr = Array.isArray(d) ? d : (d && d.deposits);
+  if (d && d.app === "FD Manager" && Array.isArray(d.calcScenarios)) return true;
   return Array.isArray(arr) && arr.length > 0 && arr.some(x => x && x.startDate && x.maturityDate);
 }
 /** Does this look like the fd-manager-nepal (profiles / compact keys) backup? */
@@ -8078,7 +9215,7 @@ async function backupJson() {
     });
   });
   const payload = {
-    app: "FD Manager", appVersion: 2,
+    app: "FD Manager", appVersion: 3,
     exportedAt: new Date().toISOString(),
     exportedBs: bsKey(todayBs().y, todayBs().m, todayBs().d),
     developer: "Santosh Phuyal",
@@ -8087,6 +9224,7 @@ async function backupJson() {
     deposits: S.deps,
     profiles: Object.values(profileMap),
     interestRuns: runs,
+    calcScenarios: S.calcScenarios || [],
     attachments: atts,
     receipts: S.receipts || [],
     loans: S.loans || [],
@@ -8111,14 +9249,14 @@ function buildBackupCommit(data, list, mode) {
   const unique = [...new Map(list.map(d => [d.id, d])).values()];
   if (replace) {
     ops.push({ type: "deposits.clear" }, { type: "attachments.clear" });
-    ["receipts", "loans", "rateQuotes", "tdsCerts", "trash", "interestRuns"].forEach(k =>
+    ["receipts", "loans", "rateQuotes", "tdsCerts", "trash", "interestRuns", "calcScenarios"].forEach(k =>
       ops.push({ type: "kv.set", key: k, value: [] }));
     ops.push({ type: "kv.set", key: "brand", value: {} },
              { type: "kv.set", key: "memory", value: null },
              { type: "kv.set", key: "lastExport", value: null });
     next.receipts = []; next.loans = []; next.rateQuotes = [];
     next.tdsCerts = []; next.trash = []; next.brand = {};
-    next.memory = null; next.lastExport = null;
+    next.memory = null; next.lastExport = null; next.calcScenarios = [];
     next.deps = unique.slice();
   } else {
     next.deps = mergeById(S.deps, unique);
@@ -8138,6 +9276,12 @@ function buildBackupCommit(data, list, mode) {
   aux("tdsCerts", "tdsCerts");
   aux("trash", "trash");
   aux("interestRuns", "interestRuns", 40);
+  if (Array.isArray(data.calcScenarios)) {
+    const incoming = sanitizeCalcScenarios(data.calcScenarios, 100);
+    const value = replace ? incoming : mergeById(S.calcScenarios || [], incoming);
+    ops.push({ type: "kv.set", key: "calcScenarios", value });
+    next.calcScenarios = value;
+  }
 
   if (Array.isArray(data.attachments)) {
     for (const a of data.attachments) {
@@ -8162,6 +9306,7 @@ function buildBackupCommit(data, list, mode) {
 }
 function applyBackupState(next) {
   Object.assign(S, next);
+  if (next.calcScenarios) S.calcHub.selectedScenarioId = null;
   if (next.lang) applyLang();
   renderShell(); render();
 }
@@ -8182,9 +9327,13 @@ function restoreJson() {
       if (data && data.encrypted) { await restoreEncrypted(data, f.name); return; }
       if (!isNativeBackup(data)) { openImportPreview(data, f.name); return; }
       const arr = Array.isArray(data) ? data : (data.deposits || []);
-      if (!Array.isArray(arr) || !arr.length) throw new Error("no deposits found");
+      const scenarioCount = Array.isArray(data.calcScenarios) ? data.calcScenarios.length : 0;
+      if (!Array.isArray(arr) || (!arr.length && !scenarioCount)) throw new Error("no deposits or calculator scenarios found");
+      const foundLine = LANG === "ne"
+        ? `${toNeDigits(arr.length)} निक्षेप · ${toNeDigits(scenarioCount)} परिदृश्य भेटियो — के गर्ने?`
+        : `${arr.length} deposits · ${scenarioCount} calculator scenarios found — what should happen?`;
       const choice = await confirmDialog({
-        title: t("restore"), confirmText: t("restore"), message: `${fmtNum(arr.length)} ${t("fdCount")} ${t("found") || "फेला पर्यो"} — के गर्ने?`,
+        title: t("restore"), confirmText: t("restore"), message: foundLine,
         extra: `<div class="restore-opts">
           <label class="radio"><input type="radio" name="rmode" value="merge" checked><span><b>Merge</b><small>${LANG === "ne" ? "नयाँ थप्ने, उही ID भएको अद्यावधिक गर्ने" : "Add new, update matching IDs"}</small></span></label>
           <label class="radio"><input type="radio" name="rmode" value="replace"><span><b>Replace</b><small>${LANG === "ne" ? "सबै मेटेर ब्याकअपबाट पुनःस्थापना" : "Erase everything, then restore"}</small></span></label>
@@ -8198,7 +9347,7 @@ function restoreJson() {
       await Store.commit(ops);
       applyBackupState(next);
       await logAudit("restore", `${list.length} deposits (${finalMode})`);
-      toast(`⤒ ${t("restored")} · ${fmtNum(list.length)}`, { type: "success" });
+      toast(`⤒ ${t("restored")} · ${fmtNum(list.length)} ${t("fdCount")} · ${fmtNum(Math.min(scenarioCount, 100))} ${L3("परिदृश्य", "scenarios")}`, { type: "success" });
     } catch (err) {
       toast("Invalid backup file: " + err.message, { type: "error" });
     }
@@ -8646,14 +9795,16 @@ function renderSettings(view) {
     render(); toast("✓ " + fmtNum(list.length));
   };
   $("#dClear").onclick = async () => {
-    const ok = await confirmDialog({ title: t("clearAll"), danger: true, confirmText: t("delete"), message: LANG === "ne" ? "सबै निक्षेप सधैंका लागि मेटिनेछ। पहिले ब्याकअप लिनुहोस्।" : "All deposits will be erased permanently. Take a backup first." });
+    const ok = await confirmDialog({ title: t("clearAll"), danger: true, confirmText: t("delete"), message: LANG === "ne" ? "सबै निक्षेप र सुरक्षित क्याल्कुलेटर परिदृश्य सधैंका लागि मेटिनेछ। पहिले ब्याकअप लिनुहोस्।" : "All deposits and saved calculator scenarios will be erased permanently. Take a backup first." });
     if (!ok) return;
     await Store.commit([
       { type: "deposits.clear" },
-      { type: "kv.set", key: "lastExport", value: null }
+      { type: "kv.set", key: "lastExport", value: null },
+      { type: "kv.set", key: "calcScenarios", value: [] }
     ]);
-    S.deps = []; S.lastExport = null;
-    logAudit("clear_all", "all deposits"); render(); toast(t("deleted"));
+    S.deps = []; S.lastExport = null; S.calcScenarios = [];
+    S.calcHub.selectedScenarioId = null;
+    logAudit("clear_all", "all deposits and calculator scenarios"); render(); toast(t("deleted"));
   };
 }
 
@@ -8949,6 +10100,7 @@ async function boot() {
     S.rateQuotes = sanitizeAuxRecords(await Store.kvGet("rateQuotes", []) || []);
     S.tdsCerts = sanitizeAuxRecords(await Store.kvGet("tdsCerts", []) || []);
     S.trash = sanitizeAuxRecords(await Store.kvGet("trash", []) || []);
+    S.calcScenarios = sanitizeCalcScenarios(await Store.kvGet("calcScenarios", []) || []);
     S.brand = sanitizeBrand(await Store.kvGet("brand", {}) || {});
     S.taxRates = (await Store.kvGet("taxRates", null)) || { ...TAX_DEFAULTS };
     S.storageMode = STORAGE_MODE;

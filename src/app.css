@@ -1617,3 +1617,42 @@ table.pt small { color: #666; font-size: 8px; }
 /* after-tax accents */
 .hero-mini-sub { display: block; font-size: 8.5px; opacity: .72; font-weight: 500; margin-top: 1px; }
 .dh-sub { display: block; font-size: 9px; color: var(--muted); font-weight: 500; margin-top: 1px; }
+
+/* ---------------- financial calculator hub ---------------- */
+.calc-tabs { margin-bottom: 16px; flex-wrap: wrap; }
+.calc-tabs .seg-btn { flex: 1 1 auto; white-space: nowrap; }
+.calc-tabs .tab-ico { margin-right: 4px; font-weight: 700; }
+.planned-card { min-height: 150px; }
+.emi-hero .ch-grad { background: linear-gradient(135deg, #1D4ED8, #3B82F6 58%, #93C5FD); }
+.scenario-card { margin-top: 16px; }
+.scenario-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 18px 14px; }
+.scenario-list { display: grid; gap: 8px; padding: 0 18px 18px; }
+.scenario-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r);
+  background: var(--surface-2);
+}
+.scenario-meta { min-width: 0; }
+.scenario-meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.scenario-meta small { display: block; color: var(--muted); font-size: 10.5px; margin-top: 2px; }
+.scenario-btns { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+.scenario-btns .btn { padding: 5px 9px; font-size: 11px; }
+.danger-text { color: var(--rose); }
+.calc-schedule-note { padding: 0 18px 16px; }
+@media (max-width: 700px) {
+  .calc-tabs .seg-btn { flex: 1 1 44%; }
+  .scenario-row { flex-direction: column; align-items: stretch; }
+  .scenario-btns { justify-content: flex-start; }
+}
+
+/* ---------------- RD / SIP and goal planner ---------------- */
+.sip-hero .ch-grad { background: linear-gradient(135deg, #0F766E, #14B8A6 58%, #99F6E4); }
+.goal-hero .ch-grad { background: linear-gradient(135deg, #7C3AED, #A855F7 55%, #D8B4FE); }
+.input:disabled, select.input:disabled { opacity: .55; cursor: not-allowed; }
+.field .hint.mode-hint { margin-top: 4px; }
+@media (max-width: 700px) {
+  .calc-hero .ch-grid { grid-template-columns: 1fr; }
+  .calc-hero .ch-body { padding: 18px; }
+  .calc-actions { grid-template-columns: 1fr; }
+  .calc-actions .btn.primary { grid-column: auto; }
+}
