@@ -33,6 +33,7 @@ See `docs/REVIEW-FINDINGS.md` for the full finding-to-fix map.
 - `npm run verify` — build + static checks + tests all passed on 2026-12-14 with Node v22.22.3. The same command runs in `.github/workflows/ci.yml` on pushes and pull requests.
 - `.github/workflows/android-apk.yml` — builds a debug-signed APK from the generated `index.html` on relevant pushes or manual dispatch, attaches the APK/checksum to a per-commit prerelease GitHub Release, and commits the APK, checksum and `download.html` under `dist/`.
 - `.github/workflows/desktop-setup.yml` — builds unsigned Tauri 2 NSIS `.exe` and WiX `.msi` Windows setup files on `windows-latest`, attaches them plus checksums and a download page to a per-commit prerelease, and commits those deliverables under `dist/`. CI does not execute or sign the installers.
+- `SHA256SUMS.txt` — records the legacy MSI and both CI-built installers; `scripts/check.js` now verifies every listed binary checksum.
 
 No browser automation was run. No browser, device or Windows installer automation is available in this environment or CI; the desktop workflow builds installers but does not execute them. The prior ~300-interaction/no-exception claim is **not** carried forward; manual UI, device and installer smoke tests should be recorded separately before any release.
 

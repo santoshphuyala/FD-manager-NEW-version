@@ -17,6 +17,7 @@
 - `desktop/tauri.conf.json`: version 1.5.0, NSIS + WiX targets, stable WiX upgrade code, publisher/category metadata, per-user English NSIS installer and embedded WebView2 bootstrapper.
 - `desktop/build.sh`: Windows-only local build path using the pinned npm Tauri CLI.
 - `dist/desktop-download.html`: download page placeholder; CI overwrites it with direct release links and checksums for every build.
+- `SHA256SUMS.txt`: central checksum record now includes both CI-built desktop installers; `scripts/check.js` verifies every tracked binary listed there.
 
 ### Notes
 
