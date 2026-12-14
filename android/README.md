@@ -20,7 +20,7 @@ The manifest declares `android.permission.INTERNET` because Android WebView requ
 - `FD-Manager-1.5.0-debug.apk`
 - `FD-Manager-1.5.0-debug.apk.sha256`
 
-The APK binary is not retained in the final branch tree. Because some environments cannot reach the GitHub Actions artifact CDN, the workflow temporarily force-adds the APK and checksum to the active branch for retrieval through Git. Copy the files locally, then remove them from the branch; `apk-artifact/` is ignored by default.
+The APK binary is intentionally not committed to Git. Download it from the GitHub Actions artifact, or use the local build command above.
 
 ## Build locally
 
