@@ -1,3 +1,3 @@
 c97ad0ea5cfcd3846ca099ddec9a39acab16d5d9b243648c248b186a82649470  FD-Manager-1.4.0-tauri.msi
-db8f2eaf30d9e0ca42f9023720a4e9b7285effaa6e007b1d2c32ac17417e0ee0  dist/FD-Manager-1.5.0-Setup.exe
-5824bdfacc5debfd90c90c927e4c2968d81b61a040790ba304610716485f6d9c  dist/FD-Manager-1.5.0-Setup.msi
+a4ab2a7c6a664482468e6bb2b0ee91ed922fffadcd1598b740e176fc98cb798c  dist/FD-Manager-1.5.0-Setup.exe
+9c254c87344317cb24966936bb2bf655e9e0f926421f60af5bed0ac9bd45dbce  dist/FD-Manager-1.5.0-Setup.msi
