@@ -26,12 +26,25 @@ jobs:
     name: Build unsigned Windows setup
     runs-on: windows-latest
     timeout-minutes: 35
+    env:
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Normalise Git line endings
+        shell: bash
+        run: |
+          git config core.autocrlf false
+          git config core.eol lf
+          git checkout -- .
 
       - name: Use Node.js 22
         uses: actions/setup-node@v4
@@ -186,7 +199,7 @@ jobs:
             git commit -m "Publish CI-built desktop setup for ${SHORT_SHA}"
           fi
           git fetch origin "$GITHUB_REF_NAME"
-          git rebase "origin/$GITHUB_REF_NAME"
+          git rebase --autostash "origin/$GITHUB_REF_NAME"
           git push origin "HEAD:${GITHUB_REF_NAME}"
           echo "### Desktop setup" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
