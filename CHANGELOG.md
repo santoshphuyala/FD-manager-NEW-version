@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — touch-friendly mobile navigation
+
+### Fixed
+
+- `src/app.js`: the ☰ drawer now has a dedicated close button, `aria-expanded` state, a body scroll lock and a history entry; Android hardware back, browser back, Escape and the scrim all close it. Every `NAV` option is rendered inside `.side-scroll`.
+- `src/app.css`: split the fixed drawer header from a `100dvh` touch-scrollable navigation region, capped the drawer at `88vw`, made the bottom tab bar horizontally scrollable, retained notch/safe-area padding, and raised nav, tab, top-bar, form, modal and footer targets to 44px or more on mobile.
+- `android/app/src/main/java/np/fdmanager/test/MainActivity.java`: WebView now honours `width=device-width` with normal layout, disables zoom/overview scaling, and enables native nested scrolling and content-aware overscroll without changing the local-only request policy.
+- `.github/workflows/android-apk.yml` and `.github/workflows/desktop-setup.yml`: binary releases now share a concurrency group and rebase/retry their publish commits; desktop builds also update `SHA256SUMS.txt` automatically. APK release notes and the download page describe the touch fix.
+
+### Verification
+
+- `tests/mobile-navigation.test.js` and `tests/helpers/load-app.js`: three Node VM tests cover the scrollable shell markup, accessible drawer state and hardware-back/popstate closing.
+- `scripts/check.js`: two new static checks assert the scrollable drawer, 44px targets, Android WebView settings and serialized/checksum-safe release publishing.
+- `npm run verify` passes with 22 static checks and 48 Node tests; the generated single-file app remains offline, dependency-free and CSP-hash pinned.
+- No browser or physical-device automation was added; portrait/landscape touch scrolling and APK installation remain manual checks in `BUG-REPORT.md`.
+
 ## Unreleased — Android debug APK for testing
 
 ### Added
@@ -23,7 +39,7 @@
 
 - The APK is debug-signed for testing only, requires Android 7.0 (API 24) or later, and is not a release artifact.
 - No browser, device or Windows installer automation was added; Node VM tests cover the Android bridge and backup/restore, while manual WebView/notch and desktop install smoke testing remains in `BUG-REPORT.md`.
-- `npm run verify` still passes with 20 static checks and 45 Node tests; the existing check now also requires the Android source, file chooser, safe-area CSS, release/commit workflows, pinned Tauri CLI/crates and desktop setup workflow.
+- `npm run verify` now passes with 22 static checks and 48 Node tests; the checks also require the Android source, file chooser, safe-area CSS, touch-friendly drawer, serialized release/commit workflows, pinned Tauri CLI/crates and desktop setup workflow.
 
 ## 1.5.0 — 2026-12-14 (financial calculator hub)
 

@@ -65,7 +65,11 @@ function fakeElement(tag = 'div') {
       const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1);
     },
     dispatch(type, event = {}) { (listeners.get(type) || []).forEach(fn => fn(event)); },
-    focus() {}, click() {}, setAttribute() {}, getAttribute() { return null; },
+    attributes: {},
+    focus() {}, click() {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null; },
+    removeAttribute(name) { delete this.attributes[name]; },
     getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 }; },
     insertAdjacentHTML() {}, closest() { return null; }
   };
@@ -163,6 +167,17 @@ function loadApp(options = {}) {
   const errors = [];
   const documentListeners = new Map();
   const windowListeners = new Map();
+  const history = {
+    state: null,
+    _stack: [null],
+    pushState(state) { this.state = state; this._stack.push(state); },
+    back() {
+      if (this._stack.length < 2) return;
+      this._stack.pop();
+      this.state = this._stack[this._stack.length - 1];
+      (windowListeners.get('popstate') || []).slice().forEach(fn => fn({ state: this.state }));
+    }
+  };
   const body = fakeElement('body');
   const head = fakeElement('head');
   const documentElement = fakeElement('html');
@@ -201,11 +216,13 @@ function loadApp(options = {}) {
     crypto: webcrypto,
     navigator: { vibrate: undefined, share: undefined, userAgent: 'node-vm' },
     location: { href: 'https://fd-manager.local/' },
+    history,
     addEventListener(type, fn) { if (!windowListeners.has(type)) windowListeners.set(type, []); windowListeners.get(type).push(fn); },
     removeEventListener(type, fn) {
       const arr = windowListeners.get(type) || [];
       const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1);
     },
+    scrollTo() {},
     print() {},
     open() { return null; },
     _listeners: windowListeners
@@ -251,6 +268,7 @@ function loadApp(options = {}) {
     console: { log() {}, warn() {}, error(...a) { errors.push(a.join(' ')); } },
     window,
     self: window,
+    history,
     document,
     localStorage,
     indexedDB,

@@ -25,7 +25,7 @@ The workflow runs on `windows-latest`, which provides WebView2, WiX Toolset 3.14
 4. copies the generated `index.html` into `desktop/frontend/`;
 5. runs `npm run build`, which invokes Tauri CLI 2.13.1 with `--ci --no-sign --ignore-version-mismatches --bundles nsis,msi`;
 6. renames the two installers, generates checksums and a download page;
-7. uploads the Actions artifact, attaches files to the prerelease, and commits the `dist/` deliverables to the active branch.
+7. uploads the Actions artifact, attaches files to the prerelease, refreshes `SHA256SUMS.txt` for the rebuilt installers, and commits the `dist/` deliverables to the active branch. Both binary workflows share a publish concurrency group and retry with rebase before pushing, so APK and desktop commits cannot race.
 
 The Rust host pins `tauri = 2.13.1` and `tauri-build = 2.8.1`; the npm CLI is pinned to 2.13.1. `tauri.conf.json` uses a stable WiX upgrade code, per-user NSIS installation, English installer text and an embedded WebView2 bootstrapper.
 

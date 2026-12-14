@@ -1588,7 +1588,9 @@ function renderShell() {
     <div class="brand">
       <div class="brand-mark">FD</div>
       <div class="brand-txt"><b>${t("app")}</b><span>${t("tagline")}</span></div>
+      <button class="side-close icon-btn" id="sideCloseBtn" aria-label="${L3("मेनु बन्द गर्नुहोस्", "Close menu")}">×</button>
     </div>
+    <div class="side-scroll">
     <nav class="nav">
       ${NAV.map((n, i) => {
         const prev = i ? NAV[i - 1].g : null;
@@ -1603,14 +1605,15 @@ function renderShell() {
       </div>
       <div class="dev">${t("developedBy")} <b>Santosh Phuyal</b></div>
     </div>
+    </div>
   </aside>
   <div class="main">
     <header class="topbar">
-      <button class="icon-btn only-mobile" id="menuBtn" aria-label="Menu">☰</button>
+      <button class="icon-btn only-mobile" id="menuBtn" aria-label="${L3("मेनु", "Menu")}" aria-expanded="false" aria-controls="side">☰</button>
       <div class="topbar-title"><h1 id="viewTitle"></h1><p class="muted sm" id="viewSub"></p></div>
       <div class="topbar-actions">
         <button class="icon-btn" id="langBtn" title="${t("language")}">${S.lang === "ne" ? "अ/A" : "A/अ"}</button>
-        <button class="btn primary sm" id="newFdBtn"><span class="plus">+</span> ${t("addFD")}</button>
+        <button class="btn primary sm" id="newFdBtn"><span class="plus">+</span><span class="btn-label">${t("addFD")}</span></button>
       </div>
     </header>
     <main id="view" class="view"></main>
@@ -1624,9 +1627,11 @@ function renderShell() {
   </div>
   <div id="scrim" class="scrim"></div>`;
 
-  $$("[data-nav]").forEach(b => b.onclick = () => { go(b.dataset.nav); closeSide(); });
-  $("#menuBtn").onclick = () => { $("#side").classList.toggle("open"); $("#scrim").classList.toggle("show"); };
+  $$("[data-nav]").forEach(b => b.onclick = () => { closeSide(); go(b.dataset.nav); });
+  $("#menuBtn").onclick = () => setSide(!$("#side").classList.contains("open"));
+  $("#sideCloseBtn").onclick = closeSide;
   $("#scrim").onclick = closeSide;
+  setSide(false);
   $("#newFdBtn").onclick = () => openDepositForm();
   $("#langBtn").onclick = () => {
     S.lang = S.lang === "ne" ? "en" : "ne";
@@ -1645,7 +1650,33 @@ function updateBadges() {
   const tabIco = $('.tab[data-nav="maturity"] .tab-ico');
   if (tabIco) tabIco.insertAdjacentHTML("beforeend", `<i class="tab-badge">${toNeDigits(pend)}</i>`);
 }
-function closeSide() { $("#side").classList.remove("open"); $("#scrim").classList.remove("show"); }
+let sideHistoryOpen = false;
+function applySide(open) {
+  const side = $("#side"), scrim = $("#scrim"), menu = $("#menuBtn");
+  if (side) side.classList.toggle("open", !!open);
+  if (scrim) scrim.classList.toggle("show", !!open);
+  document.body.classList.toggle("drawer-open", !!open);
+  if (menu) menu.setAttribute("aria-expanded", String(!!open));
+}
+function setSide(open) {
+  applySide(open);
+  const hist = window.history;
+  if (open && !sideHistoryOpen && hist && typeof hist.pushState === "function") {
+    try { hist.pushState({ fdDrawer: true }, ""); sideHistoryOpen = true; }
+    catch (e) { sideHistoryOpen = false; }
+  } else if (!open && sideHistoryOpen) {
+    sideHistoryOpen = false;
+    if (hist && typeof hist.back === "function") {
+      try { hist.back(); } catch (e) { /* history is unavailable */ }
+    }
+  }
+}
+function closeSide() { setSide(false); }
+window.addEventListener("popstate", () => {
+  if (!sideHistoryOpen) return;
+  sideHistoryOpen = false;
+  applySide(false);
+});
 
 function go(view) {
   S.view = view; S.sel.clear();
@@ -10172,7 +10203,11 @@ async function boot() {
   // keyboard shortcuts (desktop)
   window.addEventListener("keydown", e => {
     if (document.querySelector(".lock-screen")) return;
-    if (e.key === "Escape") { if (Modal.isOpen()) { e.preventDefault(); Modal.close(); } return; }
+    if (e.key === "Escape") {
+      if (Modal.isOpen()) { e.preventDefault(); Modal.close(); }
+      else { const side = $("#side"); if (side && side.classList.contains("open")) { e.preventDefault(); closeSide(); } }
+      return;
+    }
     if (Modal.isOpen()) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); go("deposits"); setTimeout(() => { const q = $("#qInput"); if (q) q.focus(); }, 60); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); openQuickEntry(); }
@@ -10222,7 +10257,7 @@ document.addEventListener("DOMContentLoaded", boot);
     nativePrint && nativePrint.call(window);
   };
 
-  // hardware back button → close sheets (the activity also asks, this is the belt-and-braces path)
+  // hardware back button → close sheets; the global drawer handler runs first
   window.addEventListener("popstate", () => { if (Modal.isOpen()) Modal.close(); });
 
   document.documentElement.classList.add("on-android");
