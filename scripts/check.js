@@ -212,12 +212,17 @@ check('required docs, tooling and desktop provenance files exist', () => {
   assert.ok(read('desktop/build.sh').includes('npm run build'));
 });
 
-check('installer checksum matches the tracked MSI', () => {
-  const expected = read('SHA256SUMS.txt').trim().split(/\s+/)[0];
-  const actual = crypto.createHash('sha256')
-    .update(fs.readFileSync(path.join(root, 'FD-Manager-1.4.0-tauri.msi')))
-    .digest('hex');
-  assert.equal(expected, actual);
+check('all tracked binary checksums match SHA256SUMS.txt', () => {
+  const lines = read('SHA256SUMS.txt').trim().split(/\r?\n/);
+  assert.ok(lines.length >= 1, 'SHA256SUMS.txt is empty');
+  for (const line of lines) {
+    const [expected, file] = line.trim().split(/\s+/);
+    assert.ok(file, `invalid checksum line: ${line}`);
+    const actual = crypto.createHash('sha256')
+      .update(fs.readFileSync(path.join(root, file)))
+      .digest('hex');
+    assert.equal(actual, expected, `checksum mismatch for ${file}`);
+  }
 });
 
 check('bug report is current and does not repeat disproven claims', () => {

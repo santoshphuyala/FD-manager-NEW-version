@@ -117,8 +117,10 @@ jobs:
           RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
           EXE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/FD-Manager-1.5.0-Setup.exe"
           MSI_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/FD-Manager-1.5.0-Setup.msi"
-          EXE_SHA="$(awk '$2=="FD-Manager-1.5.0-Setup.exe"{print $1}' dist/FD-Manager-1.5.0-Setup.sha256)"
-          MSI_SHA="$(awk '$2=="FD-Manager-1.5.0-Setup.msi"{print $1}' dist/FD-Manager-1.5.0-Setup.sha256)"
+          EXE_SHA="$(awk 'NR==1{print $1}' dist/FD-Manager-1.5.0-Setup.sha256)"
+          MSI_SHA="$(awk 'NR==2{print $1}' dist/FD-Manager-1.5.0-Setup.sha256)"
+          printf '%s\n' "$EXE_SHA" | grep -Eq '^[0-9a-f]{64}$'
+          printf '%s\n' "$MSI_SHA" | grep -Eq '^[0-9a-f]{64}$'
           export TAG RELEASE_URL EXE_URL MSI_URL EXE_SHA MSI_SHA
           {
             echo "Tauri 2 Windows setup files for ${GITHUB_REF_NAME} at ${GITHUB_SHA}."
