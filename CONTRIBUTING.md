@@ -5,12 +5,12 @@ Thanks for helping improve FD Manager.
 ## Ground rules
 
 1. Work from the current branch. Do not hand-edit the generated `index.html`.
-2. Make changes in `src/app.js`, `src/app.css` or `src/index.template.html`.
+2. Make changes in `src/finance-calculators.js`, `src/app.js`, `src/app.css` or `src/index.template.html`.
 3. Run `npm run verify` before proposing a change. This rebuilds `index.html`, checks the CSP hash, validates docs/provenance and runs the Node tests.
 4. Add or update a test in `tests/` for every behavioural change. Static invariants belong in `scripts/check.js`.
 5. Update `docs/REVIEW-FINDINGS.md` when a reviewed finding changes status, and `CHANGELOG.md` for user-visible changes.
 6. Keep the app offline: no network calls, external scripts/styles, `eval`, `new Function` or `window.open`.
-7. Keep the single-file build reproducible. Any new inline event handler requires a CSP hash update in `scripts/build.js` and `src/index.template.html`.
+7. Keep the single-file build reproducible. `scripts/build.js` concatenates `src/finance-calculators.js` before `src/app.js` and recomputes the CSP script hash. Any new inline event handler requires a hash update in `scripts/build.js` and `src/index.template.html`.
 
 ## Local workflow
 

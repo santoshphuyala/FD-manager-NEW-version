@@ -1,8 +1,8 @@
 {
   "name": "fd-manager",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "private": true,
-  "description": "Offline single-file fixed-deposit manager for Nepal with BS dates, tests and a reproducible build.",
+  "description": "Offline single-file fixed-deposit and financial calculator manager for Nepal with BS dates, tests and a reproducible build.",
   "license": "UNLICENSED",
   "engines": {
     "node": ">=22"

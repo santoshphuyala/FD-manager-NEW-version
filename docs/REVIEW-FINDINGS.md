@@ -24,3 +24,19 @@ Source review: 2026-12-14. The original ranked findings were all accepted for re
 - Node VM tests exercise pure logic, storage commit/fallback and sanitisation helpers. They do **not** simulate a full browser rendering or the prior claim of ~300 UI interactions.
 - No Chromium/Firefox binary is available in this environment or CI; manual UI smoke tests must be recorded separately in `BUG-REPORT.md`.
 - The desktop scaffold is not CI-built, signed, or proven to reproduce the legacy MSI byte-for-byte.
+
+## Post-review calculator expansion (all four phases)
+
+This follow-up work is separate from the original 14 findings and is tracked in `docs/FINANCIAL-CALCULATOR-ROADMAP.md`. All four phases are implemented.
+
+| Area | Implementation | Verification |
+| --- | --- | --- |
+| Pure engine | `src/finance-calculators.js` exposes `FINANCE_CALC.emiSchedule()`, `recurringDepositSchedule()`, `goalProjection()`, `solveFutureValue()`, `solvePresentValue()`, `solveRequiredContribution()` and `solveCagr()`; integer-paisa rows, zero-rate branches, nominal/effective conversion, timing, step-up and inflation views. | `tests/finance-calculators.test.js` |
+| Build/CSP | `scripts/build.js` concatenates the engine before `src/app.js`; the CSP hash covers the combined script. | `scripts/check.js`, `npm run verify` |
+| UI hub | `CALCULATOR_DEFS`, `renderCalculator()`, `renderFdInterestCalculator()`, `renderEmiCalculator()`, `renderSipCalculator()` and `renderGoalCalculator()`; NE/EN labels and four ready tabs. | Static checks and `tests/finance-calculators.test.js` |
+| BS/AD dates | Shared `parseCalendarDate()`, `addCalendarMonths()`, `formatCalendarDate()`, `buildEmiDueDates()`, `buildContributionDueDates()`, `deriveSipPeriodsFromDates()` and `buildGoalYearLabels()`. | `tests/calculator-storage.test.js` |
+| Saved scenarios | `sanitizeCalcScenarios()` with typed validation for all four tools, atomic `Store.commit()` writes, boot load, v3 plain/encrypted backups, v2 compatibility, merge/replace restore and clear-all. | `tests/calculator-storage.test.js`, static checks |
+| Safe exports | EMI, RD/SIP and Goal CSV use `toCSV()`; print uses `printHtml()` with escaped values; scenario names are escaped in HTML. | `scripts/check.js`, existing CSV injection tests |
+| Phase 4 polish | `role="tab"`, `aria-selected`, `aria-controls`, `aria-live="polite"` result regions, `scope="col"` headers, typed buttons, mobile CSS, docs, `package.json` 1.5.0 bump and an expanded manual smoke checklist. | `scripts/check.js`, `BUG-REPORT.md`, `CHANGELOG.md` |
+
+The FD interest tab remains BS-only and its original output is preserved; EMI, RD/SIP and Goal planner support BS and AD. `npm run verify` now runs 20 static checks and 42 Node tests. No browser automation was run; manual smoke testing remains on the release checklist.
