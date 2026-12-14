@@ -1,0 +1,1 @@
+c97ad0ea5cfcd3846ca099ddec9a39acab16d5d9b243648c248b186a82649470  FD-Manager-1.4.0-tauri.msi
