@@ -1,0 +1,189 @@
+name: Android debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'android/**'
+      - 'index.html'
+      - 'src/**'
+      - 'scripts/build.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build WebView debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Verify and regenerate web app
+        run: npm ci && npm run verify
+
+      - name: Use Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager -print -quit)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "No sdkmanager found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "Using $SDKMANAGER"
+
+      - name: Accept Android SDK licenses
+        run: |
+          yes | "$SDKMANAGER" --licenses > /dev/null
+
+      - name: Install Android platform and build tools
+        run: |
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: Ensure debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare downloadable APK
+        run: |
+          mkdir -p apk-artifact dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-artifact/FD-Manager-1.5.0-debug.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/FD-Manager-1.5.0-debug.apk
+          (cd apk-artifact && sha256sum FD-Manager-1.5.0-debug.apk > FD-Manager-1.5.0-debug.apk.sha256)
+          (cd dist && sha256sum FD-Manager-1.5.0-debug.apk > FD-Manager-1.5.0-debug.apk.sha256)
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: fd-manager-debug-apk
+          path: apk-artifact/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Attach APK to GitHub Release and commit it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="android-debug-${SHORT_SHA}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/FD-Manager-1.5.0-debug.apk"
+          SHA256="$(cut -d' ' -f1 < dist/FD-Manager-1.5.0-debug.apk.sha256)"
+          export TAG RELEASE_URL APK_URL SHA256
+          cat > /tmp/apk-release-notes.md <<EOF
+          Debug-signed Android test build for ${GITHUB_REF_NAME} at ${GITHUB_SHA}.
+
+          - SHA-256: ${SHA256}
+          - Install: adb install -r FD-Manager-1.5.0-debug.apk
+          - Minimum Android version: 7.0 (API 24)
+          - Testing only; not a release-signed APK.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              apk-artifact/FD-Manager-1.5.0-debug.apk \
+              apk-artifact/FD-Manager-1.5.0-debug.apk.sha256 --clobber
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "Android debug APK — ${GITHUB_REF_NAME} @ ${SHORT_SHA}" \
+              --notes-file /tmp/apk-release-notes.md \
+              --prerelease \
+              apk-artifact/FD-Manager-1.5.0-debug.apk \
+              apk-artifact/FD-Manager-1.5.0-debug.apk.sha256
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          sha = os.environ['SHA256']
+          tag = os.environ['TAG']
+          repo = os.environ['GITHUB_REPOSITORY']
+          release_url = os.environ['RELEASE_URL']
+          apk_url = os.environ['APK_URL']
+          html = f'''<!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Download FD Manager debug APK</title>
+            <style>
+              body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; color: #1f2440; }}
+              .button {{ display: inline-block; margin: 1.25rem 0; padding: .8rem 1.2rem; border-radius: .7rem; background: #5b45e0; color: white; text-decoration: none; font-weight: 700; }}
+              code {{ word-break: break-all; background: #f2f1fb; padding: .15rem .35rem; border-radius: .3rem; }}
+              .muted {{ color: #5f6478; }}
+            </style>
+          </head>
+          <body>
+            <h1>FD Manager debug APK</h1>
+            <p class="muted">Version 1.5.0 · debug-signed · Android 7.0 (API 24) or later · testing only</p>
+            <a class="button" href="FD-Manager-1.5.0-debug.apk" download>Download APK</a>
+            <p>Release tag: <code>{tag}</code></p>
+            <p>SHA-256: <code>{sha}</code></p>
+            <p><a href="{apk_url}">Download from GitHub Release</a></p>
+            <p><a href="{release_url}">View release notes</a></p>
+            <p><a href="FD-Manager-1.5.0-debug.apk.sha256">Download SHA-256 checksum file</a></p>
+            <p class="muted">Install with <code>adb install -r FD-Manager-1.5.0-debug.apk</code>. This is not a release-signed APK.</p>
+          </body>
+          </html>
+          '''
+          Path('dist/download.html').write_text(html)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/FD-Manager-1.5.0-debug.apk dist/FD-Manager-1.5.0-debug.apk.sha256 dist/download.html
+          if git diff --cached --quiet; then
+            echo "APK deliverables are already current"
+          else
+            git commit -m "Publish CI-built debug APK for ${SHORT_SHA}"
+          fi
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          echo "### Android debug APK" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Direct APK: ${APK_URL}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SHA-256: ${SHA256}" >> "$GITHUB_STEP_SUMMARY"

@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { webcrypto } = require('node:crypto');
-const { TextEncoder, TextDecoder, Blob } = require('node:util');
+const { TextEncoder, TextDecoder } = require('node:util');
+const { Blob } = require('node:buffer');
 
 const root = path.resolve(__dirname, '..', '..');
 
@@ -158,6 +159,7 @@ function fakeIndexedDB() {
 
 function loadApp(options = {}) {
   const script = extractScript();
+  const androidHost = options.androidHost;
   const errors = [];
   const documentListeners = new Map();
   const windowListeners = new Map();
@@ -208,6 +210,7 @@ function loadApp(options = {}) {
     open() { return null; },
     _listeners: windowListeners
   };
+  if (androidHost) window.AndroidHost = androidHost;
 
   class MutationObserver {
     constructor(fn) { this.fn = fn; }
@@ -215,8 +218,33 @@ function loadApp(options = {}) {
     disconnect() {}
   }
   class FileReader {
-    readAsDataURL() {}
-    readAsText() {}
+    readAsDataURL(blob) {
+      Promise.resolve(blob && typeof blob.text === 'function'
+        ? blob.text()
+        : String((blob && blob._text) || ''))
+        .then(text => {
+          const mime = (blob && blob.type) || 'application/octet-stream';
+          this.result = `data:${mime};base64,${Buffer.from(text, 'utf8').toString('base64')}`;
+          if (this.onload) this.onload({ target: this });
+        })
+        .catch(error => {
+          this.error = error;
+          if (this.onerror) this.onerror({ target: this, error });
+        });
+    }
+    readAsText(file) {
+      Promise.resolve(file && typeof file.text === 'function'
+        ? file.text()
+        : String((file && file._text) || ''))
+        .then(text => {
+          this.result = text;
+          if (this.onload) this.onload({ target: this });
+        })
+        .catch(error => {
+          this.error = error;
+          if (this.onerror) this.onerror({ target: this, error });
+        });
+    }
   }
 
   const sandbox = {
@@ -240,7 +268,7 @@ function loadApp(options = {}) {
     alert() {}, confirm() { return false; }, prompt() { return null; },
     addEventListener: window.addEventListener.bind(window),
     removeEventListener: window.removeEventListener.bind(window),
-    AndroidHost: undefined
+    AndroidHost: androidHost
   };
   sandbox.globalThis = sandbox;
   const context = vm.createContext(sandbox);
@@ -250,4 +278,4 @@ function loadApp(options = {}) {
   return { context, run, document, window, localStorage, indexedDB, errors, script };
 }
 
-module.exports = { loadApp, extractScript, fakeLocalStorage, fakeIndexedDB };
+module.exports = { loadApp, extractScript, fakeLocalStorage, fakeIndexedDB, fakeElement };

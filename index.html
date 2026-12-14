@@ -12,7 +12,7 @@
 <title>FD Manager — मुद्दती निक्षेप व्यवस्थापक · BS dates, interest run, import | Santosh Phuyal</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%235B45E0'/%3E%3Cstop offset='1' stop-color='%239B6DF3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='42' font-family='system-ui,sans-serif' font-size='24' font-weight='800' fill='%23fff' text-anchor='middle'%3EFD%3C/text%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%235B45E0'/%3E%3Ctext x='32' y='42' font-family='system-ui,sans-serif' font-size='24' font-weight='800' fill='%23fff' text-anchor='middle'%3EFD%3C/text%3E%3C/svg%3E">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'sha256-EqWnEBveiwtDfANYwsJelWcDr6gDJg7VV6oNH4pIJgU=' 'unsafe-hashes' 'sha256-jHF5hTIlMDyGZRAsNK0HO/WFYrwPvI2I1q0o1xKKB6I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'sha256-i3xoU5IynC150bTz67rtyAddO5gTGEPQBAQIM+BsONM=' 'unsafe-hashes' 'sha256-jHF5hTIlMDyGZRAsNK0HO/WFYrwPvI2I1q0o1xKKB6I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
 <style>/* =========================================================
    FD Manager — design system
    ========================================================= */
@@ -39,6 +39,11 @@
   --shadow-lg: 0 18px 44px -12px rgba(38, 30, 84, .26), 0 4px 12px -4px rgba(38, 30, 84, .12);
   --r-sm: 10px; --r: 14px; --r-lg: 20px; --r-xl: 26px;
   --side-w: 246px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --fd-safe-top: env(safe-area-inset-top, 0px);
   --font: "Mukta", "Noto Sans Devanagari", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", system-ui, sans-serif;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -87,7 +92,8 @@ a { color: var(--p); }
 #app { display: flex; min-height: 100vh; }
 .side {
   width: var(--side-w); flex: 0 0 var(--side-w); background: var(--surface);
-  border-right: 1px solid var(--line); padding: 22px 14px 16px;
+  border-right: 1px solid var(--line);
+  padding: calc(22px + var(--fd-safe-top)) calc(14px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(14px + var(--safe-left));
   display: flex; flex-direction: column; gap: 18px;
   position: sticky; top: 0; height: 100vh; z-index: 40;
 }
@@ -122,14 +128,15 @@ a { color: var(--p); }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
-  display: flex; align-items: center; gap: 12px; padding: 16px 26px 12px;
+  display: flex; align-items: center; gap: 12px;
+  padding: calc(16px + var(--fd-safe-top)) calc(26px + var(--safe-right)) 12px calc(26px + var(--safe-left));
   position: sticky; top: 0; background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(14px); z-index: 30;
 }
 .topbar-title h1 { font-size: 21px; }
 .topbar-title p { font-size: 12px; }
 .topbar-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-.view { padding: 4px 26px 40px; display: flex; flex-direction: column; gap: 16px; max-width: 1240px; width: 100%; }
+.view { padding: 4px calc(26px + var(--safe-right)) 40px calc(26px + var(--safe-left)); display: flex; flex-direction: column; gap: 16px; max-width: 1240px; width: 100%; }
 .tabbar { display: none; }
 .scrim { display: none; }
 
@@ -710,13 +717,13 @@ table.pt small { color: #666; font-size: 8px; }
   .side.open { transform: none; }
   .scrim { display: block; position: fixed; inset: 0; background: rgba(20,16,44,.35); z-index: 140; opacity: 0; pointer-events: none; transition: opacity .25s; }
   .scrim.show { opacity: 1; pointer-events: auto; }
-  .topbar { padding: 12px 16px 8px; }
+  .topbar { padding: calc(12px + var(--fd-safe-top)) calc(16px + var(--safe-right)) 8px calc(16px + var(--safe-left)); }
   .topbar-title h1 { font-size: 18px; }
-  .view { padding: 4px 14px 108px; gap: 14px; }
+  .view { padding: 4px calc(14px + var(--safe-right)) 108px calc(14px + var(--safe-left)); gap: 14px; }
   .tabbar {
     display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 130;
     background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(16px);
-    border-top: 1px solid var(--line); padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line); padding: 6px 4px calc(6px + var(--safe-bottom));
     justify-content: space-around;
   }
   .tab {
@@ -741,7 +748,7 @@ table.pt small { color: #666; font-size: 8px; }
     content: ""; position: absolute; top: 7px; left: 50%; transform: translateX(-50%);
     width: 38px; height: 4px; border-radius: 9px; background: var(--line);
   }
-  .modal-body { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .modal-body { padding-bottom: calc(8px + var(--safe-bottom)); }
   .sticky-actions { position: sticky; bottom: 0; background: linear-gradient(to top, var(--surface) 70%, transparent); }
   .table th, .table td { padding: 8px 9px; font-size: 12px; }
   .btn-grid { grid-template-columns: repeat(2, 1fr); }
@@ -964,7 +971,7 @@ table.pt small { color: #666; font-size: 8px; }
 .picker-input-row .btn { flex: 0 0 auto; }
 @media (max-width: 860px) {
   .picker-overlay { padding: 0; align-items: flex-end; }
-  .picker-sheet { max-width: 100%; border-radius: 24px 24px 0 0; transform: translateY(20px); max-height: 92dvh; padding-bottom: env(safe-area-inset-bottom); }
+  .picker-sheet { max-width: 100%; border-radius: 24px 24px 0 0; transform: translateY(20px); max-height: 92dvh; padding-bottom: var(--safe-bottom); }
   .picker-overlay.in .picker-sheet { transform: none; }
 }
 
@@ -1671,6 +1678,12 @@ table.pt small { color: #666; font-size: 8px; }
   .calc-actions { grid-template-columns: 1fr; }
   .calc-actions .btn.primary { grid-column: auto; }
 }
+
+/* Android WebView: keep top controls below the status bar / display cutout
+   and give them a comfortable 44px minimum touch target. */
+.on-android .topbar .icon-btn,
+.on-android .topbar-actions .btn { min-height: 44px; }
+.on-android .topbar-actions { gap: 10px; }
 </style>
 </head>
 <body>
@@ -2574,6 +2587,25 @@ function downloadText(text, filename, mime = "text/plain;charset=utf-8") {
 function downloadCsvText(text, filename) {
   // BOM helps Excel read Devanagari + keeps CSV intact
   downloadBlob(new Blob(["\ufeff" + text], { type: "text/csv;charset=utf-8" }), filename);
+}
+/** Read a user-selected file as text; Android WebView supports FileReader more
+ *  consistently than File.text(), which depends on the installed WebView version. */
+function readTextFile(file) {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      if (typeof file.text === "function") file.text().then(resolve, reject);
+      else reject(new Error("FileReader is unavailable"));
+      return;
+    }
+    const rd = new FileReader();
+    rd.onload = () => resolve(String(rd.result || ""));
+    rd.onerror = () => reject(new Error("Could not read file"));
+    try { rd.readAsText(file); }
+    catch (e) {
+      if (typeof file.text === "function") file.text().then(resolve, reject);
+      else reject(e);
+    }
+  });
 }
 function stamp() {
   const t = todayBs();
@@ -11018,7 +11050,7 @@ function importBackupFlow() {
     inp.remove();
     if (!f) return;
     try {
-      const txt = await f.text();
+      const txt = await readTextFile(f);
       const raw = JSON.parse(txt.replace(/^\ufeff/, ""));
       openImportPreview(raw, f.name);
     } catch (e) {
@@ -11392,7 +11424,7 @@ function restoreJson() {
     if (!f) return;
     try {
       if (f.size > 25 * 1024 * 1024) throw new Error("Backup file is larger than 25 MB");
-      const txt = await f.text();
+      const txt = await readTextFile(f);
       const data = JSON.parse(txt.replace(/^\ufeff/, ""));
       if (data && data.encrypted) { await restoreEncrypted(data, f.name); return; }
       if (!isNativeBackup(data)) { openImportPreview(data, f.name); return; }

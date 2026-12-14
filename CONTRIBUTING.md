@@ -24,6 +24,19 @@ npm run verify
 
 Open `index.html` directly for a manual smoke test. The Node tests use a VM with fake browser globals; they are not a substitute for browser UI testing. No browser binary is available in CI, so document any manual UI verification in `BUG-REPORT.md`.
 
+## Android debug APK
+
+The Android wrapper under `android/` is built by `.github/workflows/android-apk.yml`; each successful build attaches the APK and checksum to a per-commit prerelease GitHub Release and commits the APK, checksum and `dist/download.html` to the active branch. To build locally, install JDK 17, Android SDK platform 35, build-tools 35.0.0 and Gradle 8.9, then:
+
+```bash
+npm ci
+npm run verify
+cd android
+gradle assembleDebug --no-daemon
+```
+
+See `android/README.md` for install steps. Record manual device results in `BUG-REPORT.md`; no device automation is available in CI.
+
 ## Security reports
 
 Do not paste real customer data, PINs, backup passwords or keystore credentials into issues or pull requests. For a suspected vulnerability, describe the impact and a minimal reproduction using synthetic data.

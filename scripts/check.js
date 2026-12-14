@@ -155,7 +155,13 @@ check('required docs, tooling and desktop provenance files exist', () => {
     'desktop/icons/128x128.png', 'desktop/icons/128x128@2x.png',
     'scripts/build.js', 'scripts/check.js', 'tests/helpers/load-app.js',
     'tests/finance.test.js', 'tests/security.test.js', 'tests/storage.test.js',
-    'tests/finance-calculators.test.js', 'tests/calculator-storage.test.js'
+    'tests/finance-calculators.test.js', 'tests/calculator-storage.test.js',
+    'tests/android-backup-restore.test.js', 'dist/download.html',
+    'android/README.md', 'android/settings.gradle', 'android/build.gradle',
+    'android/gradle.properties', 'android/app/build.gradle',
+    'android/app/src/main/AndroidManifest.xml',
+    'android/app/src/main/java/np/fdmanager/test/MainActivity.java',
+    '.github/workflows/android-apk.yml'
   ]) assert.ok(exists(name), `missing ${name}`);
   const pkg = JSON.parse(read('package.json'));
   for (const script of ['build', 'check', 'test', 'verify']) assert.ok(pkg.scripts[script], `missing npm script ${script}`);
@@ -164,6 +170,21 @@ check('required docs, tooling and desktop provenance files exist', () => {
   assert.ok(read('.gitattributes').includes('*.msi binary'));
   const ci = read('.github/workflows/ci.yml');
   assert.ok(ci.includes('npm run verify'));
+  const apkWorkflow = read('.github/workflows/android-apk.yml');
+  assert.ok(apkWorkflow.includes('gradle assembleDebug'));
+  assert.ok(apkWorkflow.includes('actions/upload-artifact@v4'));
+  assert.ok(apkWorkflow.includes('npm run verify'));
+  assert.ok(apkWorkflow.includes('contents: write'));
+  assert.ok(apkWorkflow.includes('gh release create'));
+  assert.ok(apkWorkflow.includes('gh release upload'));
+  assert.ok(apkWorkflow.includes('git add -f dist/FD-Manager-1.5.0-debug.apk'));
+  const androidMain = read('android/app/src/main/java/np/fdmanager/test/MainActivity.java');
+  assert.ok(androidMain.includes('onShowFileChooser'), 'Android backup file chooser is missing');
+  assert.ok(androidMain.includes('setOnApplyWindowInsetsListener'), 'display-cutout insets are missing');
+  assert.ok(androidMain.includes('--fd-safe-top'), 'native safe-area variable is missing');
+  assert.ok(js.includes('function readTextFile('), 'FileReader-compatible backup reader is missing');
+  assert.ok(css.includes('--fd-safe-top'), 'safe-area CSS is missing');
+  assert.ok(template.includes('viewport-fit=cover'), 'viewport-fit=cover is missing');
 });
 
 check('installer checksum matches the tracked MSI', () => {

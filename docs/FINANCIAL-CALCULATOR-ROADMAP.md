@@ -2,7 +2,7 @@
 
 - **Status:** All four phases implemented; manual browser smoke test pending
 - **Date:** 2026-12-14
-- **Baseline:** PR #1 merged into `main`; after all four phases, `npm run verify` passes with 20 static checks and 42 Node tests.
+- **Baseline:** PR #1 merged into `main`; after all four phases, `npm run verify` passes with 20 static checks and 45 Node tests.
 - **Decisions captured from the product owner:**
 
 - Add **all three calculator families**, phased rather than in one large change.
@@ -17,7 +17,7 @@
 - **Phase 3 — done.** The Goal planner uses `FINANCE_CALC.goalProjection()` and the PV / CAGR / required-contribution solvers. It supports four solve-for modes, nominal/effective returns, inflation, real value/return, gap/surplus, annual projection, CSV and print.
 - **Phase 4 — done.** All four tabs are ready; scenario inputs are typed for every tool; v2/v3 backup compatibility and all-tool round trips are tested; accessibility attributes, mobile CSS, docs, `package.json` 1.5.0 and the manual smoke checklist are updated.
 - **Scope note.** The original FD interest tab remains **BS-only**; EMI, RD / SIP and Goal planner support BS and AD. Scenarios for unknown future tools are ignored on restore.
-- **Verification.** `npm run verify` passes with 20 static checks and 42 Node tests. No browser automation was run; manual smoke testing remains on the release checklist in `BUG-REPORT.md`.
+- **Verification.** `npm run verify` passes with 20 static checks and 45 Node tests. No browser automation was run; manual smoke testing remains on the release checklist in `BUG-REPORT.md`.
 
 ## 1. Goals and non-goals
 

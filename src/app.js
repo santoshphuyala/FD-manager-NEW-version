@@ -505,6 +505,25 @@ function downloadCsvText(text, filename) {
   // BOM helps Excel read Devanagari + keeps CSV intact
   downloadBlob(new Blob(["\ufeff" + text], { type: "text/csv;charset=utf-8" }), filename);
 }
+/** Read a user-selected file as text; Android WebView supports FileReader more
+ *  consistently than File.text(), which depends on the installed WebView version. */
+function readTextFile(file) {
+  return new Promise((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      if (typeof file.text === "function") file.text().then(resolve, reject);
+      else reject(new Error("FileReader is unavailable"));
+      return;
+    }
+    const rd = new FileReader();
+    rd.onload = () => resolve(String(rd.result || ""));
+    rd.onerror = () => reject(new Error("Could not read file"));
+    try { rd.readAsText(file); }
+    catch (e) {
+      if (typeof file.text === "function") file.text().then(resolve, reject);
+      else reject(e);
+    }
+  });
+}
 function stamp() {
   const t = todayBs();
   return bsKey(t.y, t.m, t.d).replace(/-/g, "") + "-" + new Date().toTimeString().slice(0, 5).replace(":", "");
@@ -8948,7 +8967,7 @@ function importBackupFlow() {
     inp.remove();
     if (!f) return;
     try {
-      const txt = await f.text();
+      const txt = await readTextFile(f);
       const raw = JSON.parse(txt.replace(/^\ufeff/, ""));
       openImportPreview(raw, f.name);
     } catch (e) {
@@ -9322,7 +9341,7 @@ function restoreJson() {
     if (!f) return;
     try {
       if (f.size > 25 * 1024 * 1024) throw new Error("Backup file is larger than 25 MB");
-      const txt = await f.text();
+      const txt = await readTextFile(f);
       const data = JSON.parse(txt.replace(/^\ufeff/, ""));
       if (data && data.encrypted) { await restoreEncrypted(data, f.name); return; }
       if (!isNativeBackup(data)) { openImportPreview(data, f.name); return; }

@@ -1,6 +1,6 @@
 # Dependencies / build output
 node_modules/
-dist/
+dist/*
 target/
 desktop/frontend/index.html
 desktop/gen/
@@ -14,3 +14,21 @@ Thumbs.db
 !.env.example
 .npm/
 .eslintcache
+
+# Android test wrapper build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/app/src/main/assets/index.html
+*.iml
+*.apk
+
+# CI APK transfer directory
+apk-artifact/
+
+# Committed CI APK deliverables
+!dist/FD-Manager-1.5.0-debug.apk
+!dist/FD-Manager-1.5.0-debug.apk.sha256
+!dist/download.html
