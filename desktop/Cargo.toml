@@ -1,19 +1,21 @@
 [package]
 name = "fd-manager"
-version = "1.4.1"
-description = "Offline fixed-deposit manager for Nepal"
+version = "1.5.0"
+description = "Offline fixed-deposit and financial calculator manager for Nepal"
 authors = ["Santosh Phuyal"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.92"
 license = "UNLICENSED"
 
+[lib]
+name = "fd_manager_lib"
+path = "src/lib.rs"
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+tauri = { version = "=2.13.1", features = [] }
 
 [features]
 default = ["custom-protocol"]

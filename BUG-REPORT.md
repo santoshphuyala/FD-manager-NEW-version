@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-14
 **Reviewed artifact:** `index.html` generated from `src/` by `scripts/build.js`
-**Scope:** source review, logic tests, static checks, repository hygiene, the complete four-phase financial calculator expansion, and the Android debug test wrapper including release publishing, backup/restore verification and display-cutout fixes on the current branch.
+**Scope:** source review, logic tests, static checks, repository hygiene, the complete four-phase financial calculator expansion, the Android debug test wrapper including release publishing, backup/restore verification and display-cutout fixes, and the CI-built Tauri 2 Windows setup on the current branch.
 
 > This report supersedes the 2026-12-10 report. That report reviewed a differently named standalone HTML file, claimed ~300 UI interactions with no JS exceptions, listed untracked Android/Windows deliverables, and documented debug keystore credentials. None of those claims or artifacts are relied on here.
 
@@ -32,15 +32,17 @@ See `docs/REVIEW-FINDINGS.md` for the full finding-to-fix map.
 - `npm test` — 45/45 Node `node:test` assertions passed across `tests/finance.test.js`, `tests/security.test.js`, `tests/storage.test.js`, `tests/finance-calculators.test.js`, `tests/calculator-storage.test.js` and `tests/android-backup-restore.test.js`. These cover the original finance/security/storage behaviour plus EMI, RD/SIP and goal maths, inverse goal solvers, BS/AD date helpers, typed scenarios for all four tools, atomic persistence, fallback reload, v2 compatibility, v3 backup round trips, the Android export bridge, `FileReader` text reading and a full Android backup/restore round trip.
 - `npm run verify` — build + static checks + tests all passed on 2026-12-14 with Node v22.22.3. The same command runs in `.github/workflows/ci.yml` on pushes and pull requests.
 - `.github/workflows/android-apk.yml` — builds a debug-signed APK from the generated `index.html` on relevant pushes or manual dispatch, attaches the APK/checksum to a per-commit prerelease GitHub Release, and commits the APK, checksum and `download.html` under `dist/`.
+- `.github/workflows/desktop-setup.yml` — builds unsigned Tauri 2 NSIS `.exe` and WiX `.msi` Windows setup files on `windows-latest`, attaches them plus checksums and a download page to a per-commit prerelease, and commits those deliverables under `dist/`. CI does not execute or sign the installers.
+- `SHA256SUMS.txt` — records the legacy MSI and both CI-built installers; `scripts/check.js` now verifies every listed binary checksum.
 
-No browser automation was run. No browser automation is available in this environment or CI. The prior ~300-interaction/no-exception claim is **not** carried forward; manual UI smoke tests in a real browser should be recorded separately before any release.
+No browser automation was run. No browser, device or Windows installer automation is available in this environment or CI; the desktop workflow builds installers but does not execute them. The prior ~300-interaction/no-exception claim is **not** carried forward; manual UI, device and installer smoke tests should be recorded separately before any release.
 
 ## Known limitations and non-claims
 
 - The PIN screen lock does **not** encrypt IndexedDB/localStorage contents. Use an encrypted JSON backup for confidentiality; it uses PBKDF2-SHA256 (150,000 iterations) + AES-GCM.
 - The localStorage fallback is a whole-state snapshot; very large attachment collections may exceed its quota. The app warns when the shadow copy cannot be refreshed and refuses silent volatile writes.
 - `FD-Manager-1.4.0-tauri.msi` is an unsigned legacy WiX/MSI artifact. `SHA256SUMS.txt` records its digest, but no signature, original build recipe or reproducible source was available. Treat it as unverified.
-- `desktop/` is a Tauri 2 source scaffold, not a signed release and not CI-built. It bundles the generated `index.html`; see `desktop/README.md`.
+- `desktop/` is a Tauri 2 Windows build that is CI-built, checksummed and attached to a prerelease, but is unsigned and not SmartScreen-validated. It bundles the generated `index.html`; see `desktop/README.md`.
 - A minimal Android WebView wrapper is tracked under `android/`. CI publishes each debug-signed build as a prerelease asset and a committed `dist/` deliverable. VM tests cover the Android export bridge and backup/restore file input; manual device testing of the file picker, notch spacing and IndexedDB persistence remains pending.
 - The calculator hub has four working tabs: FD interest (BS-only) and Loan / EMI, RD / SIP and Goal planner (BS or AD). Scenarios for unknown future tools are ignored on restore. Calculator results are estimates, not bank quotes; goal outputs are gross planning estimates with no TDS applied.
 - Tax defaults (6% individual / 15% organisation) and `RECON_TOL` (30 days) are configuration defaults, not legal advice; banks may use different interest-day conventions. Verify with the bank before financial decisions.
@@ -52,6 +54,7 @@ No browser automation was run. No browser automation is available in this enviro
 - [ ] Open the generated `index.html` in a real browser and smoke-test: add/edit FD, quick entry, backup/restore, CSV/XLSX/ICS/PDF export, PIN set/unlock, Settings storage indicator, import preview and profile mapping; switch all four calculator tabs, change BS↔AD on EMI/RD-SIP/Goal, exercise RD/SIP date-driven mode and goal solve-for modes, save/load/rename/duplicate/delete scenarios and export CSV/print views for EMI, RD/SIP and Goal planner.
 - [ ] Confirm IndexedDB persistence across reload; simulate a blocked IndexedDB and confirm the localStorage fallback warning; round-trip v2 and v3 backups, including merge/replace and scenarios for all four calculator tools.
 - [ ] Install the CI-built debug APK on an Android 7+ device/emulator and smoke-test offline startup, IndexedDB persistence, native exports, print and hardware back.
+- [ ] Install both CI-built desktop setup files on a clean Windows 10/11 machine; verify offline startup, IndexedDB persistence, backup/restore, exports, print, and clean uninstall/upgrade behaviour.
 - [ ] On a notched device, verify the top-bar buttons and side drawer are fully tappable in portrait and landscape; export and then restore a v3 backup through the Android file picker.
 - [ ] Record manual UI results here with browser/device and OS versions.
 - [ ] Independently verify or replace the legacy MSI before distributing it.

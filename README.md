@@ -26,7 +26,7 @@ Then open `index.html` directly, or serve the folder with any static file server
 | `scripts/build.js` | Inlines CSS/JS and computes the CSP script hash |
 | `scripts/check.js` | Static repository checks |
 | `tests/` | Node `node:test` suites loaded in a VM |
-| `desktop/` | Tauri 2 source scaffold and build notes (not a signed release) |
+| `desktop/` | Tauri 2 Windows setup source, CI build and unsigned installers |
 | `index.html` | Generated, checked-in single-file deliverable |
 | `BUG-REPORT.md` | Current review status and verification notes |
 | `docs/REVIEW-FINDINGS.md` | Map of the 14 review findings to fixes/tests |
@@ -71,7 +71,7 @@ CI runs `npm run verify` on pushes and pull requests via `.github/workflows/ci.y
 
 `FD-Manager-1.4.0-tauri.msi` is a legacy, **unsigned and unverified** WiX/MSI artifact. Its SHA-256 is recorded in `SHA256SUMS.txt`; no Tauri source, signing certificate, reproducible build recipe or Android APK source was present for that artifact. Treat it as untrusted unless you can independently verify it.
 
-`desktop/` now contains a minimal Tauri 2 source scaffold (`Cargo.toml`, `tauri.conf.json`, Rust entry points, capability file, icons and `build.sh`) that bundles the generated `index.html`. See `desktop/README.md` for its build steps and limitations. It is **not** yet CI-built or signed.
+`desktop/` now contains a Tauri 2 Windows build. `.github/workflows/desktop-setup.yml` builds unsigned NSIS `.exe` and WiX `.msi` setup files from the generated `index.html`, attaches them to a per-commit prerelease (`desktop-setup-<short-sha>`), and commits the installers, checksums and `desktop-download.html` under `dist/`. See `desktop/README.md` for build steps and limitations. These are CI-built test installers, **not signed releases**.
 
 For device testing, `android/` contains a minimal offline WebView shell that implements the optional `AndroidHost` bridge at the end of `src/app.js`. Each `.github/workflows/android-apk.yml` build attaches `FD-Manager-1.5.0-debug.apk` and its checksum to a per-commit prerelease GitHub Release (`android-debug-<short-sha>`) and commits the same files plus `download.html` under `dist/`. See `android/README.md` for local build and `adb install -r FD-Manager-1.5.0-debug.apk` instructions. The wrapper serves the generated `index.html` from a secure local HTTPS origin, intercepts all requests from app assets, blocks external navigation, supports the hidden file input used by backup restore/import, and applies display-cutout safe-area spacing to the top controls. It is a test build only, not a release-signed APK.
 

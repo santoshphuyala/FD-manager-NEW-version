@@ -157,6 +157,8 @@ check('required docs, tooling and desktop provenance files exist', () => {
     'tests/finance.test.js', 'tests/security.test.js', 'tests/storage.test.js',
     'tests/finance-calculators.test.js', 'tests/calculator-storage.test.js',
     'tests/android-backup-restore.test.js', 'dist/download.html',
+    'dist/desktop-download.html', '.github/workflows/desktop-setup.yml',
+    'desktop/package.json', 'desktop/package-lock.json',
     'android/README.md', 'android/settings.gradle', 'android/build.gradle',
     'android/gradle.properties', 'android/app/build.gradle',
     'android/app/src/main/AndroidManifest.xml',
@@ -168,6 +170,7 @@ check('required docs, tooling and desktop provenance files exist', () => {
   assert.equal(pkg.version, '1.5.0', 'package version should be 1.5.0');
   assert.equal(JSON.parse(read('package-lock.json')).version, '1.5.0', 'lockfile version should be 1.5.0');
   assert.ok(read('.gitattributes').includes('*.msi binary'));
+  assert.ok(read('.gitattributes').includes('*.exe binary'));
   const ci = read('.github/workflows/ci.yml');
   assert.ok(ci.includes('npm run verify'));
   const apkWorkflow = read('.github/workflows/android-apk.yml');
@@ -185,14 +188,41 @@ check('required docs, tooling and desktop provenance files exist', () => {
   assert.ok(js.includes('function readTextFile('), 'FileReader-compatible backup reader is missing');
   assert.ok(css.includes('--fd-safe-top'), 'safe-area CSS is missing');
   assert.ok(template.includes('viewport-fit=cover'), 'viewport-fit=cover is missing');
+  const desktopWorkflow = read('.github/workflows/desktop-setup.yml');
+  assert.ok(desktopWorkflow.includes('runs-on: windows-latest'));
+  assert.ok(desktopWorkflow.includes('npm ci'));
+  assert.ok(desktopWorkflow.includes('npm run build'));
+  assert.ok(desktopWorkflow.includes('gh release create'));
+  assert.ok(desktopWorkflow.includes('gh release upload'));
+  assert.ok(desktopWorkflow.includes('git add -f dist/FD-Manager-1.5.0-Setup.exe'));
+  const desktopPkg = JSON.parse(read('desktop/package.json'));
+  assert.equal(desktopPkg.version, '1.5.0');
+  assert.equal(desktopPkg.devDependencies['@tauri-apps/cli'], '2.13.1');
+  assert.ok(desktopPkg.scripts.build.includes('nsis,msi'), 'Tauri NSIS/WiX build targets are missing');
+  assert.equal(JSON.parse(read('desktop/package-lock.json')).version, '1.5.0');
+  const cargo = read('desktop/Cargo.toml');
+  assert.ok(cargo.includes('version = "1.5.0"'));
+  assert.ok(cargo.includes('name = "fd_manager_lib"'));
+  assert.ok(cargo.includes('tauri-build = { version = "=2.8.1"'));
+  assert.ok(cargo.includes('tauri = { version = "=2.13.1"'));
+  const tauriConfig = JSON.parse(read('desktop/tauri.conf.json'));
+  assert.equal(tauriConfig.version, '1.5.0');
+  assert.deepEqual(tauriConfig.bundle.targets, ['nsis', 'msi']);
+  assert.equal(tauriConfig.bundle.windows.wix.version, '1.5.0.0');
+  assert.ok(read('desktop/build.sh').includes('npm run build'));
 });
 
-check('installer checksum matches the tracked MSI', () => {
-  const expected = read('SHA256SUMS.txt').trim().split(/\s+/)[0];
-  const actual = crypto.createHash('sha256')
-    .update(fs.readFileSync(path.join(root, 'FD-Manager-1.4.0-tauri.msi')))
-    .digest('hex');
-  assert.equal(expected, actual);
+check('all tracked binary checksums match SHA256SUMS.txt', () => {
+  const lines = read('SHA256SUMS.txt').trim().split(/\r?\n/);
+  assert.ok(lines.length >= 1, 'SHA256SUMS.txt is empty');
+  for (const line of lines) {
+    const [expected, file] = line.trim().split(/\s+/);
+    assert.ok(file, `invalid checksum line: ${line}`);
+    const actual = crypto.createHash('sha256')
+      .update(fs.readFileSync(path.join(root, file)))
+      .digest('hex');
+    assert.equal(actual, expected, `checksum mismatch for ${file}`);
+  }
 });
 
 check('bug report is current and does not repeat disproven claims', () => {

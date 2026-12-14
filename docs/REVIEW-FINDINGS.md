@@ -17,14 +17,14 @@ Source review: 2026-12-14. The original ranked findings were all accepted for re
 | 11 | Weak import/form validation (`normalizeDep` accepted negatives/1e9/invalid dates; boolean `cert.trim()`; duplicate attachment IDs; profile-map preview stale; restore mode always merge). | Strict `normalizeDep()`, `safeNormalizeDep()`, `sanitizeAuxRecords()`, file-size cap, `cleanStr()` for foreign fields, unique `att_..._uid()` IDs, full preview redraw on profile mapping, `confirmDialog({ result })` for restore mode. | `tests/security.test.js`, `tests/finance.test.js`, `scripts/check.js` |
 | 12 | `BUG-REPORT.md` stale/false (different source name, false claim #5, missing artifacts, debug keystore password). | Rewritten on 2026-12-14 with current verification, explicit non-claims and no credentials. | `scripts/check.js` |
 | 13 | No README/LICENSE/.gitignore/build docs. | `README.md`, `LICENSE` (all rights reserved), `CONTRIBUTING.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes`, this file and `scripts/build.js`. | `scripts/check.js` |
-| 14 | 1.9 MB MSI committed without source, checksum, signature or native source. | `SHA256SUMS.txt`, `*.msi binary` in `.gitattributes`, `desktop/` Tauri 2 scaffold + icons + build script + provenance README; README marks the MSI unsigned/unverified. | `scripts/check.js` checksum and file-existence checks |
+| 14 | 1.9 MB MSI committed without source, checksum, signature or native source. | `SHA256SUMS.txt`, `*.msi`/`*.exe binary` in `.gitattributes`, `desktop/` Tauri 2 build + icons + pinned CLI/crates + CI-built unsigned NSIS/WiX setup + provenance README; README marks the legacy MSI unsigned/unverified. | `scripts/check.js` checksum, file-existence and desktop workflow/config checks |
 
 ## Verification boundaries
 
 - Node VM tests exercise pure logic, storage commit/fallback and sanitisation helpers. They do **not** simulate a full browser rendering or the prior claim of ~300 UI interactions.
 - No Chromium/Firefox binary is available in this environment or CI; manual UI smoke tests must be recorded separately in `BUG-REPORT.md`.
 - The Android WebView wrapper is built into a debug APK in CI, and Node VM tests cover the export bridge and backup/restore file input; no device automation verifies the WebView UI or notch spacing.
-- The desktop scaffold is not CI-built, signed, or proven to reproduce the legacy MSI byte-for-byte.
+- The desktop setup is CI-built but unsigned, unnotarised, not installer-tested and not proven to reproduce the legacy MSI byte-for-byte.
 
 ## Post-review calculator expansion (all four phases)
 

@@ -32,3 +32,9 @@ apk-artifact/
 !dist/FD-Manager-1.5.0-debug.apk
 !dist/FD-Manager-1.5.0-debug.apk.sha256
 !dist/download.html
+
+# Committed CI desktop setup deliverables
+!dist/FD-Manager-1.5.0-Setup.exe
+!dist/FD-Manager-1.5.0-Setup.msi
+!dist/FD-Manager-1.5.0-Setup.sha256
+!dist/desktop-download.html

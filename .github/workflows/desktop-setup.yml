@@ -1,0 +1,211 @@
+name: Desktop setup (Tauri)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'desktop/**'
+      - 'index.html'
+      - 'src/**'
+      - 'scripts/build.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/desktop-setup.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-setup-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build unsigned Windows setup
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Normalise Git line endings
+        shell: bash
+        run: |
+          git config core.autocrlf false
+          git config core.eol lf
+          git checkout -- .
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Verify and regenerate web app
+        shell: bash
+        run: npm ci && npm run verify
+
+      - name: Use Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Install Tauri CLI
+        working-directory: desktop
+        shell: bash
+        run: npm ci
+
+      - name: Copy generated web app into Tauri frontend
+        shell: bash
+        run: |
+          mkdir -p desktop/frontend
+          cp index.html desktop/frontend/index.html
+
+      - name: Build NSIS and WiX setup files
+        working-directory: desktop
+        shell: bash
+        run: npm run build
+
+      - name: Prepare setup files
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          EXE_SOURCE="$(find desktop/target/release/bundle/nsis -maxdepth 1 -type f -iname '*.exe' -print -quit)"
+          MSI_SOURCE="$(find desktop/target/release/bundle/msi -maxdepth 1 -type f -iname '*.msi' -print -quit)"
+          test -n "$EXE_SOURCE"
+          test -n "$MSI_SOURCE"
+          cp "$EXE_SOURCE" dist/FD-Manager-1.5.0-Setup.exe
+          cp "$MSI_SOURCE" dist/FD-Manager-1.5.0-Setup.msi
+          (cd dist && sha256sum FD-Manager-1.5.0-Setup.exe FD-Manager-1.5.0-Setup.msi > FD-Manager-1.5.0-Setup.sha256)
+
+      - name: Upload setup files
+        uses: actions/upload-artifact@v4
+        with:
+          name: fd-manager-desktop-setup
+          path: |
+            dist/FD-Manager-1.5.0-Setup.exe
+            dist/FD-Manager-1.5.0-Setup.msi
+            dist/FD-Manager-1.5.0-Setup.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Attach setup files to GitHub Release and commit them
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="desktop-setup-${SHORT_SHA}"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          EXE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/FD-Manager-1.5.0-Setup.exe"
+          MSI_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/FD-Manager-1.5.0-Setup.msi"
+          EXE_SHA="$(awk 'NR==1{print $1}' dist/FD-Manager-1.5.0-Setup.sha256)"
+          MSI_SHA="$(awk 'NR==2{print $1}' dist/FD-Manager-1.5.0-Setup.sha256)"
+          printf '%s\n' "$EXE_SHA" | grep -Eq '^[0-9a-f]{64}$'
+          printf '%s\n' "$MSI_SHA" | grep -Eq '^[0-9a-f]{64}$'
+          export TAG RELEASE_URL EXE_URL MSI_URL EXE_SHA MSI_SHA
+          {
+            echo "Tauri 2 Windows setup files for ${GITHUB_REF_NAME} at ${GITHUB_SHA}."
+            echo
+            echo "- NSIS installer: FD-Manager-1.5.0-Setup.exe"
+            echo "- WiX MSI installer: FD-Manager-1.5.0-Setup.msi"
+            echo "- NSIS SHA-256: ${EXE_SHA}"
+            echo "- MSI SHA-256: ${MSI_SHA}"
+            echo "- Both installers are unsigned; Windows SmartScreen may warn."
+            echo "- Built from the offline single-file web app. Windows 10/11 WebView2 is normally present; the embedded bootstrapper can install it if needed."
+            echo "- Testing build, not a publicly signed release."
+          } > /tmp/desktop-release-notes.md
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          tag = os.environ['TAG']
+          release_url = os.environ['RELEASE_URL']
+          exe_url = os.environ['EXE_URL']
+          msi_url = os.environ['MSI_URL']
+          exe_sha = os.environ['EXE_SHA']
+          msi_sha = os.environ['MSI_SHA']
+          html = f'''<!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Download FD Manager desktop setup</title>
+            <style>
+              body {{ font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; color: #1f2440; }}
+              .buttons {{ display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.25rem 0; }}
+              .button {{ display: inline-block; padding: .8rem 1.2rem; border-radius: .7rem; background: #5b45e0; color: white; text-decoration: none; font-weight: 700; }}
+              code {{ word-break: break-all; background: #f2f1fb; padding: .15rem .35rem; border-radius: .3rem; }}
+              .muted {{ color: #5f6478; }}
+            </style>
+          </head>
+          <body>
+            <h1>FD Manager desktop setup</h1>
+            <p class="muted">Version 1.5.0 · Tauri 2 · Windows · unsigned test build</p>
+            <div class="buttons">
+              <a class="button" href="FD-Manager-1.5.0-Setup.exe" download>Download NSIS .exe setup</a>
+              <a class="button" href="FD-Manager-1.5.0-Setup.msi" download>Download WiX .msi setup</a>
+            </div>
+            <p>Release tag: <code>{tag}</code></p>
+            <p>NSIS SHA-256: <code>{exe_sha}</code></p>
+            <p>MSI SHA-256: <code>{msi_sha}</code></p>
+            <p><a href="{exe_url}">Download NSIS setup from GitHub Release</a></p>
+            <p><a href="{msi_url}">Download MSI from GitHub Release</a></p>
+            <p><a href="{release_url}">View release notes</a></p>
+            <p><a href="FD-Manager-1.5.0-Setup.sha256">Download combined SHA-256 checksum file</a></p>
+            <p class="muted">Windows SmartScreen may warn because the installers are unsigned. Use synthetic data for testing.</p>
+          </body>
+          </html>
+          '''
+          Path('dist/desktop-download.html').write_text(html)
+          PY
+          ASSETS=(
+            dist/FD-Manager-1.5.0-Setup.exe
+            dist/FD-Manager-1.5.0-Setup.msi
+            dist/FD-Manager-1.5.0-Setup.sha256
+            dist/desktop-download.html
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "Desktop setup — ${GITHUB_REF_NAME} @ ${SHORT_SHA}" \
+              --notes-file /tmp/desktop-release-notes.md \
+              --prerelease \
+              "${ASSETS[@]}"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/FD-Manager-1.5.0-Setup.exe dist/FD-Manager-1.5.0-Setup.msi dist/FD-Manager-1.5.0-Setup.sha256 dist/desktop-download.html
+          if git diff --cached --quiet; then
+            echo "Desktop setup deliverables are already current"
+          else
+            git commit -m "Publish CI-built desktop setup for ${SHORT_SHA}"
+          fi
+          git fetch origin "$GITHUB_REF_NAME"
+          git rebase --autostash "origin/$GITHUB_REF_NAME"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          echo "### Desktop setup" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- NSIS setup: ${EXE_URL}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- MSI setup: ${MSI_URL}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- NSIS SHA-256: ${EXE_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- MSI SHA-256: ${MSI_SHA}" >> "$GITHUB_STEP_SUMMARY"

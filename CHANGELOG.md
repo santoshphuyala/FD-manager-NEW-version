@@ -11,12 +11,19 @@
 - `src/app.css`: safe-area variables and top/side/view padding for notches, plus larger Android top-bar touch targets.
 - `tests/android-backup-restore.test.js`: three Node VM tests for the Android export bridge, `FileReader` text reading, and a full backup/restore round trip with deposits and calculator scenarios.
 - `android/README.md`: local build, install and testing notes; updated README, contributing, bug-report and desktop documentation.
+- `.github/workflows/desktop-setup.yml`: builds unsigned Tauri 2 Windows NSIS `.exe` and WiX `.msi` installers on `windows-latest`, attaches both to a per-commit prerelease (`desktop-setup-<short-sha>`), and commits the installers, combined SHA-256 and `desktop-download.html` under `dist/`.
+- `desktop/package.json` / `desktop/package-lock.json`: pinned `@tauri-apps/cli` 2.13.1 and a Windows NSIS/WiX build script.
+- `desktop/Cargo.toml`: pinned `tauri` 2.13.1 / `tauri-build` 2.8.1, added the missing `fd_manager_lib` library name, updated version to 1.5.0 and Rust requirement to 1.92.
+- `desktop/tauri.conf.json`: version 1.5.0, NSIS + WiX targets, stable WiX upgrade code, publisher/category metadata, per-user English NSIS installer and embedded WebView2 bootstrapper.
+- `desktop/build.sh`: Windows-only local build path using the pinned npm Tauri CLI.
+- `dist/desktop-download.html`: download page placeholder; CI overwrites it with direct release links and checksums for every build.
+- `SHA256SUMS.txt`: central checksum record now includes both CI-built desktop installers; `scripts/check.js` verifies every tracked binary listed there.
 
 ### Notes
 
 - The APK is debug-signed for testing only, requires Android 7.0 (API 24) or later, and is not a release artifact.
-- No browser or device automation was added; Node VM tests cover the Android bridge and backup/restore, while manual WebView/notch smoke testing remains in `BUG-REPORT.md`.
-- `npm run verify` still passes with 20 static checks and 45 Node tests; the existing check now also requires the Android source, file chooser, safe-area CSS, release/commit workflow and new test file.
+- No browser, device or Windows installer automation was added; Node VM tests cover the Android bridge and backup/restore, while manual WebView/notch and desktop install smoke testing remains in `BUG-REPORT.md`.
+- `npm run verify` still passes with 20 static checks and 45 Node tests; the existing check now also requires the Android source, file chooser, safe-area CSS, release/commit workflows, pinned Tauri CLI/crates and desktop setup workflow.
 
 ## 1.5.0 — 2026-12-14 (financial calculator hub)
 

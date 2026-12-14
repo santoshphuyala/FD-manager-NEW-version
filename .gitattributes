@@ -1,5 +1,6 @@
-# Tracked Windows installer is a binary artifact; never text-diff or normalize it.
+# Tracked Windows installers are binary artifacts; never text-diff or normalize them.
 *.msi binary
+*.exe binary
 
 # The single-file app is generated from src/ by scripts/build.js.
 index.html linguist-generated
