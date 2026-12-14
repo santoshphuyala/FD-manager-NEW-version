@@ -317,4 +317,46 @@ check('calculator results are accessible and export/print safely', () => {
   assert.ok(css.includes('@media (max-width: 700px)'));
 });
 
+
+check('mobile drawer and controls are scrollable, reachable and touch sized', () => {
+  assert.ok(js.includes('class="side-scroll"'), 'drawer needs a dedicated scroll container');
+  assert.ok(js.includes('id="sideCloseBtn"'), 'drawer needs a visible close control');
+  assert.ok(js.includes('function setSide(open)') && js.includes('function applySide(open)'));
+  assert.ok(js.includes('window.addEventListener("popstate"'), 'hardware back must close the drawer');
+  assert.ok(js.includes('hist.pushState({ fdDrawer: true }, "")'), 'drawer must own a history entry');
+  assert.ok(js.includes('classList.contains("open")'), 'Escape must close the drawer');
+  assert.ok(js.includes('aria-label="${L3("मेनु", "Menu")}"'), 'menu label must be bilingual');
+  assert.ok(css.includes('.side-scroll {') && css.includes('min-height: 0'));
+  assert.ok(css.includes('overflow-y: auto') && css.includes('touch-action: pan-y'));
+  assert.ok(css.includes('body.drawer-open { overflow: hidden; }'));
+  assert.ok(css.includes('width: var(--side-w); max-width: 88vw;'));
+  assert.ok(css.includes('.side-close { display: grid; }'));
+  assert.ok(css.includes('min-height: 44px') && css.includes('min-height: 48px'));
+  assert.ok(css.includes('overflow-x: auto') && css.includes('flex: 1 0 58px'));
+  assert.ok(css.includes('.modal-foot .btn { min-height: 44px;'));
+  assert.ok(css.includes('--fd-safe-top') && template.includes('viewport-fit=cover'));
+  const androidMain = read('android/app/src/main/java/np/fdmanager/test/MainActivity.java');
+  assert.ok(androidMain.includes('setLoadWithOverviewMode(false)'), 'WebView must honour device-width');
+  assert.ok(androidMain.includes('setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL)'));
+  assert.ok(androidMain.includes('setNestedScrollingEnabled(true)'));
+  assert.ok(androidMain.includes('setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS)'));
+});
+
+check('binary release workflows publish sequentially and keep checksums current', () => {
+  const apk = read('.github/workflows/android-apk.yml');
+  const desktop = read('.github/workflows/desktop-setup.yml');
+  for (const workflow of [apk, desktop]) {
+    assert.ok(workflow.includes('group: fd-manager-release-${{ github.ref }}'));
+    assert.ok(workflow.includes('cancel-in-progress: false'));
+    assert.ok(workflow.includes('fetch-depth: 0'));
+    assert.ok(workflow.includes('for attempt in 1 2 3 4 5'));
+    assert.ok(workflow.includes('git rebase --autostash "origin/$GITHUB_REF_NAME"'));
+  }
+  assert.ok(desktop.includes("Path('SHA256SUMS.txt')"), 'desktop publish must refresh central checksums');
+  assert.ok(desktop.includes('git add -f dist/FD-Manager-1.5.0-Setup.exe dist/FD-Manager-1.5.0-Setup.msi dist/FD-Manager-1.5.0-Setup.sha256 dist/desktop-download.html SHA256SUMS.txt'));
+  assert.ok(apk.includes('scrollable side menu'), 'APK release notes should mention the touch fix');
+  assert.ok(read('android/README.md').includes('## Touch and responsive layout'), 'Android touch documentation is missing');
+  assert.ok(read('CHANGELOG.md').includes('touch-friendly mobile navigation'), 'changelog is missing the mobile fix');
+});
+
 console.log('\nAll static checks passed.');

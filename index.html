@@ -12,7 +12,7 @@
 <title>FD Manager — मुद्दती निक्षेप व्यवस्थापक · BS dates, interest run, import | Santosh Phuyal</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%235B45E0'/%3E%3Cstop offset='1' stop-color='%239B6DF3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='42' font-family='system-ui,sans-serif' font-size='24' font-weight='800' fill='%23fff' text-anchor='middle'%3EFD%3C/text%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%235B45E0'/%3E%3Ctext x='32' y='42' font-family='system-ui,sans-serif' font-size='24' font-weight='800' fill='%23fff' text-anchor='middle'%3EFD%3C/text%3E%3C/svg%3E">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'sha256-i3xoU5IynC150bTz67rtyAddO5gTGEPQBAQIM+BsONM=' 'unsafe-hashes' 'sha256-jHF5hTIlMDyGZRAsNK0HO/WFYrwPvI2I1q0o1xKKB6I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; script-src 'sha256-qV0tKziliIK2DKYyqJUPuv2y2wvvADT9Ze9cpj6Pk+A=' 'unsafe-hashes' 'sha256-jHF5hTIlMDyGZRAsNK0HO/WFYrwPvI2I1q0o1xKKB6I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
 <style>/* =========================================================
    FD Manager — design system
    ========================================================= */
@@ -47,15 +47,16 @@
   --font: "Mukta", "Noto Sans Devanagari", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", system-ui, sans-serif;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { -webkit-text-size-adjust: 100%; }
 html, body { margin: 0; padding: 0; }
 body {
   font-family: var(--font); background: var(--bg); color: var(--ink);
   font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased;
-  overscroll-behavior-y: none;
+  overscroll-behavior-y: none; -webkit-overflow-scrolling: touch;
 }
 body.modal-open { overflow: hidden; }
 button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
-button { cursor: pointer; border: 0; background: none; }
+button { cursor: pointer; border: 0; background: none; touch-action: manipulation; }
 h1, h2, h3, h4 { margin: 0; font-weight: 700; letter-spacing: -.01em; }
 p { margin: 0; }
 a { color: var(--p); }
@@ -95,9 +96,20 @@ a { color: var(--p); }
   border-right: 1px solid var(--line);
   padding: calc(22px + var(--fd-safe-top)) calc(14px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(14px + var(--safe-left));
   display: flex; flex-direction: column; gap: 18px;
-  position: sticky; top: 0; height: 100vh; z-index: 40;
+  position: sticky; top: 0; height: 100vh; max-height: 100vh; z-index: 40;
+  overflow: hidden; overscroll-behavior: contain;
 }
-.brand { display: flex; gap: 11px; align-items: center; padding: 0 6px; }
+.side > .brand { flex: 0 0 auto; }
+.side-scroll {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 18px;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; touch-action: pan-y; scrollbar-width: thin;
+}
+.side-scroll > * { flex-shrink: 0; }
+.brand { display: flex; gap: 11px; align-items: center; min-width: 0; padding: 0 6px; }
+.brand-txt { flex: 1 1 auto; min-width: 0; }
+.brand-txt b, .brand-txt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-close { display: none; margin-left: auto; flex: 0 0 44px; width: 44px; height: 44px; font-size: 20px; }
 .brand-mark {
   width: 42px; height: 42px; border-radius: 13px; background: var(--grad); color: #fff;
   display: grid; place-items: center; font-weight: 800; font-size: 15px; letter-spacing: .3px;
@@ -108,7 +120,7 @@ a { color: var(--p); }
 .brand-txt span { font-size: 10.5px; color: var(--muted); }
 .nav { display: flex; flex-direction: column; gap: 3px; }
 .nav-item {
-  display: flex; align-items: center; gap: 11px; padding: 10px 12px; border-radius: var(--r-sm);
+  display: flex; align-items: center; gap: 11px; min-height: 44px; padding: 10px 12px; border-radius: var(--r-sm);
   color: var(--ink-2); font-size: 14px; font-weight: 600; text-align: left; transition: background .15s, color .15s;
 }
 .nav-item .nav-ico { width: 20px; text-align: center; opacity: .7; font-size: 15px; }
@@ -128,14 +140,15 @@ a { color: var(--p); }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; gap: 12px; min-width: 0;
   padding: calc(16px + var(--fd-safe-top)) calc(26px + var(--safe-right)) 12px calc(26px + var(--safe-left));
   position: sticky; top: 0; background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(14px); z-index: 30;
 }
-.topbar-title h1 { font-size: 21px; }
-.topbar-title p { font-size: 12px; }
-.topbar-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.topbar-title { min-width: 0; flex: 1 1 auto; overflow: hidden; }
+.topbar-title h1 { font-size: 21px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-title p { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; flex: 0 0 auto; }
 .view { padding: 4px calc(26px + var(--safe-right)) 40px calc(26px + var(--safe-left)); display: flex; flex-direction: column; gap: 16px; max-width: 1240px; width: 100%; }
 .tabbar { display: none; }
 .scrim { display: none; }
@@ -709,26 +722,39 @@ table.pt small { color: #666; font-size: 8px; }
 }
 @media (max-width: 860px) {
   :root { --side-w: 262px; }
+  body.drawer-open { overflow: hidden; }
   .side {
     position: fixed; left: 0; top: 0; bottom: 0; z-index: 150; transform: translateX(-104%);
     transition: transform .28s cubic-bezier(.2,.9,.3,1); box-shadow: 0 0 40px rgba(20,16,44,.2);
-    height: 100dvh;
+    width: var(--side-w); max-width: 88vw;
+    height: 100dvh; max-height: 100dvh;
+    padding-bottom: calc(20px + var(--safe-bottom));
+    pointer-events: none;
   }
-  .side.open { transform: none; }
+  .side.open { transform: none; pointer-events: auto; }
+  .side-close { display: grid; }
   .scrim { display: block; position: fixed; inset: 0; background: rgba(20,16,44,.35); z-index: 140; opacity: 0; pointer-events: none; transition: opacity .25s; }
   .scrim.show { opacity: 1; pointer-events: auto; }
-  .topbar { padding: calc(12px + var(--fd-safe-top)) calc(16px + var(--safe-right)) 8px calc(16px + var(--safe-left)); }
+  .topbar { padding: calc(12px + var(--fd-safe-top)) calc(16px + var(--safe-right)) 8px calc(16px + var(--safe-left)); gap: 8px; }
+  .btn, .icon-btn, .input, .select, select.input, textarea.input, .cal-selects select { min-height: 44px; }
+  .icon-btn { min-width: 44px; }
+  .topbar .icon-btn, .topbar-actions .btn { min-width: 44px; min-height: 44px; }
+  .table-wrap, .tabs, .alert-strip, .lg-tabs { touch-action: pan-x; overscroll-behavior-x: contain; }
   .topbar-title h1 { font-size: 18px; }
   .view { padding: 4px calc(14px + var(--safe-right)) 108px calc(14px + var(--safe-left)); gap: 14px; }
   .tabbar {
     display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 130;
     background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(16px);
-    border-top: 1px solid var(--line); padding: 6px 4px calc(6px + var(--safe-bottom));
-    justify-content: space-around;
+    border-top: 1px solid var(--line);
+    padding: 6px calc(4px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(4px + var(--safe-left));
+    justify-content: flex-start; gap: 2px; overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none;
   }
+  .tabbar::-webkit-scrollbar { display: none; }
   .tab {
-    display: flex; flex-direction: column; align-items: center; gap: 2px; flex: 1;
-    padding: 6px 2px; border-radius: 11px; font-size: 9.5px; font-weight: 650; color: var(--muted); min-width: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    flex: 1 0 58px; min-width: 58px; min-height: 48px;
+    padding: 6px 2px; border-radius: 11px; font-size: 9.5px; font-weight: 650; color: var(--muted);
   }
   .tab-ico { font-size: 17px; line-height: 1; }
   .tab.active { color: var(--p); background: color-mix(in srgb, var(--p) 9%, transparent); }
@@ -739,8 +765,12 @@ table.pt small { color: #666; font-size: 8px; }
   .up-val { font-size: 12.5px; }
   #toastHost { bottom: 96px; }
   .bulk-bar { bottom: 84px; }
-  .modal-wrap { padding: 0; align-items: flex-end; }
-  .modal { max-width: 100% !important; border-radius: var(--r-xl) var(--r-xl) 0 0; max-height: 92dvh; }
+  .modal-wrap { padding: var(--fd-safe-top) 0 0; align-items: flex-end; }
+  .modal { max-width: 100% !important; border-radius: var(--r-xl) var(--r-xl) 0 0; max-height: calc(100dvh - var(--fd-safe-top)); }
+  .modal-x { width: 44px; height: 44px; }
+  .modal-body { overscroll-behavior: contain; }
+  .modal-foot { flex-wrap: wrap; }
+  .modal-foot .btn { min-height: 44px; flex: 1 1 44%; }
   .modal-wrap.sheet .modal { border-radius: 24px 24px 0 0; }
   .modal-wrap.in .modal { transform: none; }
   .modal-head { padding-top: 16px; }
@@ -794,12 +824,20 @@ table.pt small { color: #666; font-size: 8px; }
   .quick-preview .pv-grid { grid-template-columns: 1fr 1fr; }
   .detail-hero { grid-template-columns: 1fr 1fr 1fr; padding: 10px; }
   .detail-hero > div b { font-size: 12.5px; }
+  .topbar-title p { display: none; }
+  .topbar-actions { gap: 6px; }
+  .topbar-actions .btn.sm { padding-left: 10px; padding-right: 10px; }
   .topbar-actions .btn.sm span.plus { font-size: 15px; }
   .field-row > .field { min-width: 100%; }
   .ch-grid { grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .ch-grid b { font-size: 12px; }
   .hero-actions .btn { flex: 1; }
   .menu-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 380px) {
+  .topbar-title h1 { font-size: 16px; }
+  .topbar-actions .btn.sm { width: 44px; padding-left: 0; padding-right: 0; }
+  .topbar-actions .btn.sm .btn-label { display: none; }
 }
 @media (min-width: 861px) {
   .only-mobile { display: none !important; }
@@ -971,7 +1009,7 @@ table.pt small { color: #666; font-size: 8px; }
 .picker-input-row .btn { flex: 0 0 auto; }
 @media (max-width: 860px) {
   .picker-overlay { padding: 0; align-items: flex-end; }
-  .picker-sheet { max-width: 100%; border-radius: 24px 24px 0 0; transform: translateY(20px); max-height: 92dvh; padding-bottom: var(--safe-bottom); }
+  .picker-sheet { max-width: 100%; border-radius: 24px 24px 0 0; transform: translateY(20px); max-height: 92dvh; padding-bottom: var(--safe-bottom); overscroll-behavior: contain; }
   .picker-overlay.in .picker-sheet { transform: none; }
 }
 
@@ -1682,8 +1720,11 @@ table.pt small { color: #666; font-size: 8px; }
 /* Android WebView: keep top controls below the status bar / display cutout
    and give them a comfortable 44px minimum touch target. */
 .on-android .topbar .icon-btn,
-.on-android .topbar-actions .btn { min-height: 44px; }
-.on-android .topbar-actions { gap: 10px; }
+.on-android .topbar-actions .btn { min-width: 44px; min-height: 44px; }
+.on-android .topbar-actions { gap: 8px; }
+.on-android .nav-item { min-height: 46px; }
+.on-android .tab { min-height: 50px; }
+.on-android .side-scroll { overscroll-behavior: contain; }
 </style>
 </head>
 <body>
@@ -3671,7 +3712,9 @@ function renderShell() {
     <div class="brand">
       <div class="brand-mark">FD</div>
       <div class="brand-txt"><b>${t("app")}</b><span>${t("tagline")}</span></div>
+      <button class="side-close icon-btn" id="sideCloseBtn" aria-label="${L3("मेनु बन्द गर्नुहोस्", "Close menu")}">×</button>
     </div>
+    <div class="side-scroll">
     <nav class="nav">
       ${NAV.map((n, i) => {
         const prev = i ? NAV[i - 1].g : null;
@@ -3686,14 +3729,15 @@ function renderShell() {
       </div>
       <div class="dev">${t("developedBy")} <b>Santosh Phuyal</b></div>
     </div>
+    </div>
   </aside>
   <div class="main">
     <header class="topbar">
-      <button class="icon-btn only-mobile" id="menuBtn" aria-label="Menu">☰</button>
+      <button class="icon-btn only-mobile" id="menuBtn" aria-label="${L3("मेनु", "Menu")}" aria-expanded="false" aria-controls="side">☰</button>
       <div class="topbar-title"><h1 id="viewTitle"></h1><p class="muted sm" id="viewSub"></p></div>
       <div class="topbar-actions">
         <button class="icon-btn" id="langBtn" title="${t("language")}">${S.lang === "ne" ? "अ/A" : "A/अ"}</button>
-        <button class="btn primary sm" id="newFdBtn"><span class="plus">+</span> ${t("addFD")}</button>
+        <button class="btn primary sm" id="newFdBtn"><span class="plus">+</span><span class="btn-label">${t("addFD")}</span></button>
       </div>
     </header>
     <main id="view" class="view"></main>
@@ -3707,9 +3751,11 @@ function renderShell() {
   </div>
   <div id="scrim" class="scrim"></div>`;
 
-  $$("[data-nav]").forEach(b => b.onclick = () => { go(b.dataset.nav); closeSide(); });
-  $("#menuBtn").onclick = () => { $("#side").classList.toggle("open"); $("#scrim").classList.toggle("show"); };
+  $$("[data-nav]").forEach(b => b.onclick = () => { closeSide(); go(b.dataset.nav); });
+  $("#menuBtn").onclick = () => setSide(!$("#side").classList.contains("open"));
+  $("#sideCloseBtn").onclick = closeSide;
   $("#scrim").onclick = closeSide;
+  setSide(false);
   $("#newFdBtn").onclick = () => openDepositForm();
   $("#langBtn").onclick = () => {
     S.lang = S.lang === "ne" ? "en" : "ne";
@@ -3728,7 +3774,33 @@ function updateBadges() {
   const tabIco = $('.tab[data-nav="maturity"] .tab-ico');
   if (tabIco) tabIco.insertAdjacentHTML("beforeend", `<i class="tab-badge">${toNeDigits(pend)}</i>`);
 }
-function closeSide() { $("#side").classList.remove("open"); $("#scrim").classList.remove("show"); }
+let sideHistoryOpen = false;
+function applySide(open) {
+  const side = $("#side"), scrim = $("#scrim"), menu = $("#menuBtn");
+  if (side) side.classList.toggle("open", !!open);
+  if (scrim) scrim.classList.toggle("show", !!open);
+  document.body.classList.toggle("drawer-open", !!open);
+  if (menu) menu.setAttribute("aria-expanded", String(!!open));
+}
+function setSide(open) {
+  applySide(open);
+  const hist = window.history;
+  if (open && !sideHistoryOpen && hist && typeof hist.pushState === "function") {
+    try { hist.pushState({ fdDrawer: true }, ""); sideHistoryOpen = true; }
+    catch (e) { sideHistoryOpen = false; }
+  } else if (!open && sideHistoryOpen) {
+    sideHistoryOpen = false;
+    if (hist && typeof hist.back === "function") {
+      try { hist.back(); } catch (e) { /* history is unavailable */ }
+    }
+  }
+}
+function closeSide() { setSide(false); }
+window.addEventListener("popstate", () => {
+  if (!sideHistoryOpen) return;
+  sideHistoryOpen = false;
+  applySide(false);
+});
 
 function go(view) {
   S.view = view; S.sel.clear();
@@ -12255,7 +12327,11 @@ async function boot() {
   // keyboard shortcuts (desktop)
   window.addEventListener("keydown", e => {
     if (document.querySelector(".lock-screen")) return;
-    if (e.key === "Escape") { if (Modal.isOpen()) { e.preventDefault(); Modal.close(); } return; }
+    if (e.key === "Escape") {
+      if (Modal.isOpen()) { e.preventDefault(); Modal.close(); }
+      else { const side = $("#side"); if (side && side.classList.contains("open")) { e.preventDefault(); closeSide(); } }
+      return;
+    }
     if (Modal.isOpen()) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); go("deposits"); setTimeout(() => { const q = $("#qInput"); if (q) q.focus(); }, 60); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); openQuickEntry(); }
@@ -12305,7 +12381,7 @@ document.addEventListener("DOMContentLoaded", boot);
     nativePrint && nativePrint.call(window);
   };
 
-  // hardware back button → close sheets (the activity also asks, this is the belt-and-braces path)
+  // hardware back button → close sheets; the global drawer handler runs first
   window.addEventListener("popstate", () => { if (Modal.isOpen()) Modal.close(); });
 
   document.documentElement.classList.add("on-android");

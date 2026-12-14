@@ -35,7 +35,7 @@ cd android
 gradle assembleDebug --no-daemon
 ```
 
-See `android/README.md` for install steps. Record manual device results in `BUG-REPORT.md`; no device automation is available in CI.
+See `android/README.md` for install steps. Record manual device results in `BUG-REPORT.md`; no device automation is available in CI. The Android and desktop release workflows share a concurrency group and rebase/retry their publish commits; the desktop workflow also keeps `SHA256SUMS.txt` in sync with rebuilt installers.
 
 ## Desktop setup (Tauri 2)
 

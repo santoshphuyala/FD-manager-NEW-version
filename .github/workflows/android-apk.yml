@@ -17,6 +17,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: fd-manager-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build WebView debug APK
@@ -26,6 +30,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Use Node.js 22
         uses: actions/setup-node@v4
@@ -123,6 +129,7 @@ jobs:
           - SHA-256: ${SHA256}
           - Install: adb install -r FD-Manager-1.5.0-debug.apk
           - Minimum Android version: 7.0 (API 24)
+          - Includes a scrollable side menu, 44px+ touch targets, and hardware-back / Escape close.
           - Testing only; not a release-signed APK.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -162,6 +169,7 @@ jobs:
           <body>
             <h1>FD Manager debug APK</h1>
             <p class="muted">Version 1.5.0 · debug-signed · Android 7.0 (API 24) or later · testing only</p>
+            <p class="muted">Includes a scrollable side menu, larger touch targets and back / Escape close.</p>
             <a class="button" href="FD-Manager-1.5.0-debug.apk" download>Download APK</a>
             <p>Release tag: <code>{tag}</code></p>
             <p>SHA-256: <code>{sha}</code></p>
@@ -182,7 +190,24 @@ jobs:
           else
             git commit -m "Publish CI-built debug APK for ${SHORT_SHA}"
           fi
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          publish_with_retry() {
+            for attempt in 1 2 3 4 5; do
+              if ! git fetch origin "$GITHUB_REF_NAME"; then
+                sleep "$((attempt * 3))"
+                continue
+              fi
+              if git rebase --autostash "origin/$GITHUB_REF_NAME"; then
+                if git push origin "HEAD:$GITHUB_REF_NAME"; then
+                  return 0
+                fi
+              else
+                git rebase --abort >/dev/null 2>&1 || true
+              fi
+              sleep "$((attempt * 3))"
+            done
+            return 1
+          }
+          publish_with_retry
           echo "### Android debug APK" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Direct APK: ${APK_URL}" >> "$GITHUB_STEP_SUMMARY"

@@ -10,6 +10,7 @@ This is a minimal, dependency-free Android WebView shell for testing the generat
 - Saves JSON/CSV/XLSX/ICS exports to the public Downloads collection on Android 10+ or the app-specific Downloads directory on older versions.
 - Sends print requests to Android's print service.
 - Enables WebView debugging in debug builds for `chrome://inspect`.
+- Honours the app's `width=device-width` viewport instead of zooming the whole page to fit.
 
 The manifest declares `android.permission.INTERNET` because Android WebView requires it for an `https` origin. All requests are still intercepted from app assets; external requests receive a blocked response.
 
@@ -28,6 +29,14 @@ Every successful build also attaches those two files to a per-commit prerelease 
 - `src/app.js` reads selected backup files through `readTextFile()`, which uses `FileReader` and only falls back to `File.text()` when `FileReader` is unavailable.
 - `tests/android-backup-restore.test.js` loads the generated inline script into the Node VM with an `AndroidHost` mock, exports a v3 backup through `AndroidHost.saveBase64()`, then restores it through a simulated file input. It asserts that deposits and calculator scenarios survive the round trip.
 - These are VM integration tests, not device automation. Manual backup/restore testing on a physical device remains in `../BUG-REPORT.md`.
+
+## Touch and responsive layout
+
+- `MainActivity` uses `setUseWideViewPort(true)` with `setLoadWithOverviewMode(false)` and `LayoutAlgorithm.NORMAL`, disables zoom, enables nested scrolling, and keeps vertical overscroll only when content scrolls.
+- `src/app.css` caps the drawer at `88vw`, keeps its brand/close header visible, and puts the entire navigation list plus footer in a touch-scrollable `.side-scroll` region inside `100dvh`. All 18 side options remain reachable on short screens; the bottom tab bar scrolls horizontally when six tabs do not fit.
+- Navigation items, tabs, top-bar buttons, form controls, modal close buttons and footer actions have 44px or larger minimum touch targets on mobile. Safe-area padding is retained for the status bar, cutout, navigation bar and landscape insets.
+- `src/app.js` exposes `setSide()` / `closeSide()`, an `aria-expanded` menu toggle, a dedicated close button, a body scroll lock, and a history entry so Android hardware back, browser back, Escape and the scrim all close the drawer. `tests/mobile-navigation.test.js` covers the scroll markup, drawer state and back handling in the Node VM.
+- These are source, static and VM tests, not device automation. Physical portrait/landscape touch scrolling still needs the manual check in `../BUG-REPORT.md`.
 
 ## Display cutout / notch
 

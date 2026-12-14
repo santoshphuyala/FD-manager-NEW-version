@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: desktop-setup-${{ github.ref }}
+  group: fd-manager-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -175,6 +175,27 @@ jobs:
           </html>
           '''
           Path('dist/desktop-download.html').write_text(html)
+          # Rebuilt installers must stay in sync with the central checksum file.
+          checksums = Path('SHA256SUMS.txt')
+          wanted = {
+              'dist/FD-Manager-1.5.0-Setup.exe': exe_sha,
+              'dist/FD-Manager-1.5.0-Setup.msi': msi_sha,
+          }
+          seen = set()
+          lines = []
+          for line in checksums.read_text().splitlines():
+              parts = line.split()
+              if len(parts) >= 2 and parts[1] in wanted:
+                  name = parts[1]
+                  lines.append(f'{wanted[name]}  {name}')
+                  seen.add(name)
+              else:
+                  lines.append(line)
+          for name, sha in wanted.items():
+              if name not in seen:
+                  lines.append(f'{sha}  {name}')
+          with checksums.open('w', newline='\n') as handle:
+              handle.write('\n'.join(lines) + '\n')
           PY
           ASSETS=(
             dist/FD-Manager-1.5.0-Setup.exe
@@ -194,15 +215,30 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f dist/FD-Manager-1.5.0-Setup.exe dist/FD-Manager-1.5.0-Setup.msi dist/FD-Manager-1.5.0-Setup.sha256 dist/desktop-download.html
+          git add -f dist/FD-Manager-1.5.0-Setup.exe dist/FD-Manager-1.5.0-Setup.msi dist/FD-Manager-1.5.0-Setup.sha256 dist/desktop-download.html SHA256SUMS.txt
           if git diff --cached --quiet; then
             echo "Desktop setup deliverables are already current"
           else
             git commit -m "Publish CI-built desktop setup for ${SHORT_SHA}"
           fi
-          git fetch origin "$GITHUB_REF_NAME"
-          git rebase --autostash "origin/$GITHUB_REF_NAME"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          publish_with_retry() {
+            for attempt in 1 2 3 4 5; do
+              if ! git fetch origin "$GITHUB_REF_NAME"; then
+                sleep "$((attempt * 3))"
+                continue
+              fi
+              if git rebase --autostash "origin/$GITHUB_REF_NAME"; then
+                if git push origin "HEAD:$GITHUB_REF_NAME"; then
+                  return 0
+                fi
+              else
+                git rebase --abort >/dev/null 2>&1 || true
+              fi
+              sleep "$((attempt * 3))"
+            done
+            return 1
+          }
+          publish_with_retry
           echo "### Desktop setup" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
           echo "- NSIS setup: ${EXE_URL}" >> "$GITHUB_STEP_SUMMARY"
