@@ -37,6 +37,20 @@ gradle assembleDebug --no-daemon
 
 See `android/README.md` for install steps. Record manual device results in `BUG-REPORT.md`; no device automation is available in CI.
 
+## Desktop setup (Tauri 2)
+
+The Windows setup files are built by `.github/workflows/desktop-setup.yml`. Each successful build attaches unsigned NSIS `.exe` and WiX `.msi` installers, their combined checksum and `desktop-download.html` to a per-commit prerelease GitHub Release, then commits the same files under `dist/` on the active branch. To build locally on Windows, install Node 22+, Rust 1.92+, WebView2, WiX 3.14 and NSIS 3.10, then:
+
+```bash
+npm ci
+npm run verify
+cd desktop
+npm ci
+./build.sh
+```
+
+See `desktop/README.md` for output paths and signing limitations. Record manual installer results in `BUG-REPORT.md`; CI does not execute or sign the installers.
+
 ## Security reports
 
 Do not paste real customer data, PINs, backup passwords or keystore credentials into issues or pull requests. For a suspected vulnerability, describe the impact and a minimal reproduction using synthetic data.

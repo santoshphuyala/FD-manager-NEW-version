@@ -1,0 +1,13 @@
+{
+  "name": "fd-manager-desktop",
+  "version": "1.5.0",
+  "private": true,
+  "description": "Tauri 2 build tooling for the FD Manager Windows setup",
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "tauri build --ci --no-sign --ignore-version-mismatches --bundles nsis,msi"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}
