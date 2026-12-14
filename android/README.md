@@ -20,7 +20,20 @@ The manifest declares `android.permission.INTERNET` because Android WebView requ
 - `FD-Manager-1.5.0-debug.apk`
 - `FD-Manager-1.5.0-debug.apk.sha256`
 
-The APK binary is intentionally not committed to Git. Download it from the GitHub Actions artifact, or use the local build command above.
+Every successful build also attaches those two files to a per-commit prerelease tag `android-debug-<short-sha>` and commits them, plus `download.html`, under `dist/` on the active branch. The release asset gives a stable direct URL; the committed `dist/` copy makes the same build available through Git and the live preview.
+
+## Backup / restore in the WebView
+
+- `MainActivity` installs a `WebChromeClient` with `onShowFileChooser()` and handles the Activity result. This is required for the hidden `<input type="file">` used by **Restore** and **Import backup**.
+- `src/app.js` reads selected backup files through `readTextFile()`, which uses `FileReader` and only falls back to `File.text()` when `FileReader` is unavailable.
+- `tests/android-backup-restore.test.js` loads the generated inline script into the Node VM with an `AndroidHost` mock, exports a v3 backup through `AndroidHost.saveBase64()`, then restores it through a simulated file input. It asserts that deposits and calculator scenarios survive the round trip.
+- These are VM integration tests, not device automation. Manual backup/restore testing on a physical device remains in `../BUG-REPORT.md`.
+
+## Display cutout / notch
+
+- The theme uses `android:windowLayoutInDisplayCutoutMode="never"`.
+- `MainActivity` reads status-bar and cutout insets, converts them to density-independent pixels, and injects `--fd-safe-top` into the page.
+- `src/app.css` adds that inset to `.topbar`, `.side` and `.view` padding, uses left/right/bottom safe-area variables, and gives Android top controls a 44px minimum touch target.
 
 ## Build locally
 

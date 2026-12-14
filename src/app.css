@@ -24,6 +24,11 @@
   --shadow-lg: 0 18px 44px -12px rgba(38, 30, 84, .26), 0 4px 12px -4px rgba(38, 30, 84, .12);
   --r-sm: 10px; --r: 14px; --r-lg: 20px; --r-xl: 26px;
   --side-w: 246px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --fd-safe-top: env(safe-area-inset-top, 0px);
   --font: "Mukta", "Noto Sans Devanagari", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", system-ui, sans-serif;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -72,7 +77,8 @@ a { color: var(--p); }
 #app { display: flex; min-height: 100vh; }
 .side {
   width: var(--side-w); flex: 0 0 var(--side-w); background: var(--surface);
-  border-right: 1px solid var(--line); padding: 22px 14px 16px;
+  border-right: 1px solid var(--line);
+  padding: calc(22px + var(--fd-safe-top)) calc(14px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(14px + var(--safe-left));
   display: flex; flex-direction: column; gap: 18px;
   position: sticky; top: 0; height: 100vh; z-index: 40;
 }
@@ -107,14 +113,15 @@ a { color: var(--p); }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
-  display: flex; align-items: center; gap: 12px; padding: 16px 26px 12px;
+  display: flex; align-items: center; gap: 12px;
+  padding: calc(16px + var(--fd-safe-top)) calc(26px + var(--safe-right)) 12px calc(26px + var(--safe-left));
   position: sticky; top: 0; background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(14px); z-index: 30;
 }
 .topbar-title h1 { font-size: 21px; }
 .topbar-title p { font-size: 12px; }
 .topbar-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-.view { padding: 4px 26px 40px; display: flex; flex-direction: column; gap: 16px; max-width: 1240px; width: 100%; }
+.view { padding: 4px calc(26px + var(--safe-right)) 40px calc(26px + var(--safe-left)); display: flex; flex-direction: column; gap: 16px; max-width: 1240px; width: 100%; }
 .tabbar { display: none; }
 .scrim { display: none; }
 
@@ -695,13 +702,13 @@ table.pt small { color: #666; font-size: 8px; }
   .side.open { transform: none; }
   .scrim { display: block; position: fixed; inset: 0; background: rgba(20,16,44,.35); z-index: 140; opacity: 0; pointer-events: none; transition: opacity .25s; }
   .scrim.show { opacity: 1; pointer-events: auto; }
-  .topbar { padding: 12px 16px 8px; }
+  .topbar { padding: calc(12px + var(--fd-safe-top)) calc(16px + var(--safe-right)) 8px calc(16px + var(--safe-left)); }
   .topbar-title h1 { font-size: 18px; }
-  .view { padding: 4px 14px 108px; gap: 14px; }
+  .view { padding: 4px calc(14px + var(--safe-right)) 108px calc(14px + var(--safe-left)); gap: 14px; }
   .tabbar {
     display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 130;
     background: color-mix(in srgb, var(--surface) 94%, transparent); backdrop-filter: blur(16px);
-    border-top: 1px solid var(--line); padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line); padding: 6px 4px calc(6px + var(--safe-bottom));
     justify-content: space-around;
   }
   .tab {
@@ -726,7 +733,7 @@ table.pt small { color: #666; font-size: 8px; }
     content: ""; position: absolute; top: 7px; left: 50%; transform: translateX(-50%);
     width: 38px; height: 4px; border-radius: 9px; background: var(--line);
   }
-  .modal-body { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .modal-body { padding-bottom: calc(8px + var(--safe-bottom)); }
   .sticky-actions { position: sticky; bottom: 0; background: linear-gradient(to top, var(--surface) 70%, transparent); }
   .table th, .table td { padding: 8px 9px; font-size: 12px; }
   .btn-grid { grid-template-columns: repeat(2, 1fr); }
@@ -949,7 +956,7 @@ table.pt small { color: #666; font-size: 8px; }
 .picker-input-row .btn { flex: 0 0 auto; }
 @media (max-width: 860px) {
   .picker-overlay { padding: 0; align-items: flex-end; }
-  .picker-sheet { max-width: 100%; border-radius: 24px 24px 0 0; transform: translateY(20px); max-height: 92dvh; padding-bottom: env(safe-area-inset-bottom); }
+  .picker-sheet { max-width: 100%; border-radius: 24px 24px 0 0; transform: translateY(20px); max-height: 92dvh; padding-bottom: var(--safe-bottom); }
   .picker-overlay.in .picker-sheet { transform: none; }
 }
 
@@ -1656,3 +1663,9 @@ table.pt small { color: #666; font-size: 8px; }
   .calc-actions { grid-template-columns: 1fr; }
   .calc-actions .btn.primary { grid-column: auto; }
 }
+
+/* Android WebView: keep top controls below the status bar / display cutout
+   and give them a comfortable 44px minimum touch target. */
+.on-android .topbar .icon-btn,
+.on-android .topbar-actions .btn { min-height: 44px; }
+.on-android .topbar-actions { gap: 10px; }

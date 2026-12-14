@@ -5,14 +5,18 @@
 ### Added
 
 - `android/`: a minimal offline WebView wrapper that serves the generated `index.html` from `https://fd-manager.local/`, implements the existing `AndroidHost` bridge, blocks external requests, saves exports to Downloads and routes print jobs to Android's print service.
-- `.github/workflows/android-apk.yml`: builds `FD-Manager-1.5.0-debug.apk` and its SHA-256 as a GitHub Actions artifact on relevant pushes or manual dispatch. The APK binary is not committed.
+- `.github/workflows/android-apk.yml`: builds `FD-Manager-1.5.0-debug.apk` and its SHA-256 as a GitHub Actions artifact on relevant pushes or manual dispatch, attaches both to a per-commit prerelease (`android-debug-<short-sha>`), and commits the APK, checksum and `download.html` under `dist/`.
+- `android/app/src/main/java/np/fdmanager/test/MainActivity.java`: a `WebChromeClient` file chooser for backup restore/import, `WindowInsets`/display-cutout handling that injects `--fd-safe-top`, and a 44px minimum top-control target.
+- `src/app.js`: `readTextFile()` uses `FileReader` before falling back to `File.text()`, so backup restore works on Android WebViews without modern `Blob.text()`.
+- `src/app.css`: safe-area variables and top/side/view padding for notches, plus larger Android top-bar touch targets.
+- `tests/android-backup-restore.test.js`: three Node VM tests for the Android export bridge, `FileReader` text reading, and a full backup/restore round trip with deposits and calculator scenarios.
 - `android/README.md`: local build, install and testing notes; updated README, contributing, bug-report and desktop documentation.
 
 ### Notes
 
 - The APK is debug-signed for testing only, requires Android 7.0 (API 24) or later, and is not a release artifact.
-- No browser or device automation was added; manual WebView smoke testing remains in `BUG-REPORT.md`.
-- `npm run verify` still passes with 20 static checks and 42 Node tests; the existing check now also requires the Android source and workflow.
+- No browser or device automation was added; Node VM tests cover the Android bridge and backup/restore, while manual WebView/notch smoke testing remains in `BUG-REPORT.md`.
+- `npm run verify` still passes with 20 static checks and 45 Node tests; the existing check now also requires the Android source, file chooser, safe-area CSS, release/commit workflow and new test file.
 
 ## 1.5.0 — 2026-12-14 (financial calculator hub)
 
@@ -42,7 +46,7 @@ All four phases of `docs/FINANCIAL-CALCULATOR-ROADMAP.md` are implemented. The a
 - The FD interest tab remains **BS-only**; AD support there is deferred. EMI, RD / SIP and Goal planner support both BS and AD.
 - Scenarios for unknown or future calculator tools are ignored on restore.
 - Calculator outputs are estimates, not bank quotes. The PIN still does not encrypt stored scenarios.
-- `npm run verify` passes with 20 static checks and 42 Node tests. No browser automation was run; the manual smoke checklist remains in `BUG-REPORT.md`.
+- `npm run verify` passes with 20 static checks and 45 Node tests. No browser automation was run; the manual smoke checklist remains in `BUG-REPORT.md`.
 
 ## 1.4.1 — 2026-12-14 (maintenance and security review)
 

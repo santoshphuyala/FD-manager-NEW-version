@@ -4,6 +4,8 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,7 +15,10 @@ import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.DisplayCutout;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -35,16 +40,24 @@ import java.util.Map;
 public final class MainActivity extends Activity {
     private static final String HOST = "fd-manager.local";
     private static final String BASE_URL = "https://" + HOST + "/";
+    private static final int REQUEST_FILE_CHOOSER = 1001;
+
     private WebView webView;
+    private ValueCallback<Uri[]> filePathCallback;
+    private int safeAreaTopDp = 0;
+    private boolean pageFinished = false;
 
     @Override
     @SuppressLint("SetJavaScriptEnabled")
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
 
         webView = new WebView(this);
         setContentView(webView);
+        getWindow().setStatusBarColor(Color.parseColor("#5B45E0"));
+        webView.setBackgroundColor(Color.WHITE);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -66,9 +79,63 @@ public final class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setGeolocationEnabled(false);
 
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> callback,
+                    FileChooserParams params) {
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                filePathCallback = callback;
+                try {
+                    Intent intent = params.createIntent();
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    startActivityForResult(
+                            Intent.createChooser(intent, "Select backup file"),
+                            REQUEST_FILE_CHOOSER);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    showToast("File picker unavailable: " + e.getMessage());
+                    return false;
+                }
+            }
+        });
+        configureWindowInsets();
         webView.addJavascriptInterface(new AndroidHost(), "AndroidHost");
         webView.setWebViewClient(new LocalWebViewClient());
         webView.loadUrl(BASE_URL);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQUEST_FILE_CHOOSER) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        if (filePathCallback == null) return;
+        Uri[] results = null;
+        if (resultCode == RESULT_OK && data != null) {
+            if (data.getDataString() != null) {
+                results = new Uri[]{Uri.parse(data.getDataString())};
+            } else if (data.getClipData() != null) {
+                int count = data.getClipData().getItemCount();
+                results = new Uri[count];
+                for (int i = 0; i < count; i++) {
+                    results[i] = data.getClipData().getItemAt(i).getUri();
+                }
+            }
+        }
+        filePathCallback.onReceiveValue(results);
+        filePathCallback = null;
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+        filePathCallback = null;
+        super.onDestroy();
     }
 
     @Override
@@ -79,6 +146,29 @@ public final class MainActivity extends Activity {
         } else {
             super.onBackPressed();
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void configureWindowInsets() {
+        webView.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top = insets.getSystemWindowInsetTop();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                DisplayCutout cutout = insets.getDisplayCutout();
+                if (cutout != null) top = Math.max(top, cutout.getSafeInsetTop());
+            }
+            float density = getResources().getDisplayMetrics().density;
+            safeAreaTopDp = Math.round(top / (density == 0 ? 1 : density));
+            applySafeAreaTop();
+            return insets;
+        });
+        webView.requestApplyInsets();
+    }
+
+    private void applySafeAreaTop() {
+        if (!pageFinished || webView == null) return;
+        webView.evaluateJavascript(
+                "document.documentElement.style.setProperty('--fd-safe-top', '" + safeAreaTopDp + "px')",
+                null);
     }
 
     private static Map<String, String> responseHeaders() {
@@ -174,6 +264,13 @@ public final class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             return !isLocal(request.getUrl());
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            super.onPageFinished(view, url);
+            pageFinished = true;
+            applySafeAreaTop();
         }
     }
 
