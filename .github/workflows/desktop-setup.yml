@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - '**'
+      - 'main'
     paths:
       - 'desktop/**'
       - 'index.html'
@@ -54,7 +54,7 @@ jobs:
 
       - name: Verify and regenerate web app
         shell: bash
-        run: npm ci && npm run verify
+        run: npm ci && npm run verify && git diff --exit-code index.html
 
       - name: Use Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -74,6 +74,11 @@ jobs:
         run: |
           mkdir -p desktop/frontend
           cp index.html desktop/frontend/index.html
+
+      - name: Run Rust unit tests
+        working-directory: desktop
+        shell: bash
+        run: cargo test --lib
 
       - name: Build NSIS and WiX setup files
         working-directory: desktop
@@ -174,7 +179,7 @@ jobs:
           </body>
           </html>
           '''
-          Path('dist/desktop-download.html').write_text(html)
+          Path('dist/desktop-download.html').write_text(html, encoding='utf-8', newline='\n')
           # Rebuilt installers must stay in sync with the central checksum file.
           checksums = Path('SHA256SUMS.txt')
           wanted = {
@@ -183,36 +188,20 @@ jobs:
           }
           seen = set()
           lines = []
-          for line in checksums.read_text().splitlines():
+          for line in checksums.read_text(encoding='utf-8').splitlines():
               parts = line.split()
               if len(parts) >= 2 and parts[1] in wanted:
                   name = parts[1]
                   lines.append(f'{wanted[name]}  {name}')
                   seen.add(name)
-              else:
+              elif line.strip():
                   lines.append(line)
           for name, sha in wanted.items():
               if name not in seen:
                   lines.append(f'{sha}  {name}')
-          with checksums.open('w', newline='\n') as handle:
+          with checksums.open('w', encoding='utf-8', newline='\n') as handle:
               handle.write('\n'.join(lines) + '\n')
           PY
-          ASSETS=(
-            dist/FD-Manager-1.5.0-Setup.exe
-            dist/FD-Manager-1.5.0-Setup.msi
-            dist/FD-Manager-1.5.0-Setup.sha256
-            dist/desktop-download.html
-          )
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-          else
-            gh release create "$TAG" \
-              --target "$GITHUB_SHA" \
-              --title "Desktop setup — ${GITHUB_REF_NAME} @ ${SHORT_SHA}" \
-              --notes-file /tmp/desktop-release-notes.md \
-              --prerelease \
-              "${ASSETS[@]}"
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f dist/FD-Manager-1.5.0-Setup.exe dist/FD-Manager-1.5.0-Setup.msi dist/FD-Manager-1.5.0-Setup.sha256 dist/desktop-download.html SHA256SUMS.txt
@@ -239,6 +228,22 @@ jobs:
             return 1
           }
           publish_with_retry
+          ASSETS=(
+            dist/FD-Manager-1.5.0-Setup.exe
+            dist/FD-Manager-1.5.0-Setup.msi
+            dist/FD-Manager-1.5.0-Setup.sha256
+            dist/desktop-download.html
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "Desktop setup — ${GITHUB_REF_NAME} @ ${SHORT_SHA}" \
+              --notes-file /tmp/desktop-release-notes.md \
+              --prerelease \
+              "${ASSETS[@]}"
+          fi
           echo "### Desktop setup" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
           echo "- NSIS setup: ${EXE_URL}" >> "$GITHUB_STEP_SUMMARY"

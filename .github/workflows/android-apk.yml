@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - '**'
+      - 'main'
     paths:
       - 'android/**'
       - 'index.html'
@@ -40,7 +40,7 @@ jobs:
           cache: npm
 
       - name: Verify and regenerate web app
-        run: npm ci && npm run verify
+        run: npm ci && npm run verify && git diff --exit-code index.html
 
       - name: Use Java 17
         uses: actions/setup-java@v4
@@ -70,10 +70,20 @@ jobs:
         run: |
           "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
+      - name: Restore cached debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
       - name: Ensure debug keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
           mkdir -p "$HOME/.android"
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+          if [ -n "${ANDROID_DEBUG_KEYSTORE_B64:-}" ]; then
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 --decode > "$HOME/.android/debug.keystore"
+          elif [ ! -f "$HOME/.android/debug.keystore" ]; then
             keytool -genkeypair \
               -alias androiddebugkey \
               -keyalg RSA \
@@ -92,7 +102,7 @@ jobs:
 
       - name: Build debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug -PfdVersionCode="${{ github.run_number }}" --no-daemon --stacktrace
 
       - name: Prepare downloadable APK
         run: |
@@ -132,25 +142,11 @@ jobs:
           - Includes a scrollable side menu, 44px+ touch targets, and hardware-back / Escape close.
           - Testing only; not a release-signed APK.
           EOF
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              apk-artifact/FD-Manager-1.5.0-debug.apk \
-              apk-artifact/FD-Manager-1.5.0-debug.apk.sha256 --clobber
-          else
-            gh release create "$TAG" \
-              --target "$GITHUB_SHA" \
-              --title "Android debug APK — ${GITHUB_REF_NAME} @ ${SHORT_SHA}" \
-              --notes-file /tmp/apk-release-notes.md \
-              --prerelease \
-              apk-artifact/FD-Manager-1.5.0-debug.apk \
-              apk-artifact/FD-Manager-1.5.0-debug.apk.sha256
-          fi
           python3 - <<'PY'
           from pathlib import Path
           import os
           sha = os.environ['SHA256']
           tag = os.environ['TAG']
-          repo = os.environ['GITHUB_REPOSITORY']
           release_url = os.environ['RELEASE_URL']
           apk_url = os.environ['APK_URL']
           html = f'''<!doctype html>
@@ -180,11 +176,25 @@ jobs:
           </body>
           </html>
           '''
-          Path('dist/download.html').write_text(html)
+          Path('dist/download.html').write_text(html, encoding='utf-8', newline='\n')
+          checksums = Path('SHA256SUMS.txt')
+          target = 'dist/FD-Manager-1.5.0-debug.apk'
+          lines = []
+          seen = False
+          for line in checksums.read_text(encoding='utf-8').splitlines():
+              parts = line.split()
+              if len(parts) >= 2 and parts[1] == target:
+                  lines.append(f'{sha}  {target}')
+                  seen = True
+              elif line.strip():
+                  lines.append(line)
+          if not seen:
+              lines.append(f'{sha}  {target}')
+          checksums.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f dist/FD-Manager-1.5.0-debug.apk dist/FD-Manager-1.5.0-debug.apk.sha256 dist/download.html
+          git add -f dist/FD-Manager-1.5.0-debug.apk dist/FD-Manager-1.5.0-debug.apk.sha256 dist/download.html SHA256SUMS.txt
           if git diff --cached --quiet; then
             echo "APK deliverables are already current"
           else
@@ -208,6 +218,19 @@ jobs:
             return 1
           }
           publish_with_retry
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              apk-artifact/FD-Manager-1.5.0-debug.apk \
+              apk-artifact/FD-Manager-1.5.0-debug.apk.sha256 --clobber
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "Android debug APK — ${GITHUB_REF_NAME} @ ${SHORT_SHA}" \
+              --notes-file /tmp/apk-release-notes.md \
+              --prerelease \
+              apk-artifact/FD-Manager-1.5.0-debug.apk \
+              apk-artifact/FD-Manager-1.5.0-debug.apk.sha256
+          fi
           echo "### Android debug APK" >> "$GITHUB_STEP_SUMMARY"
           echo "- Release: ${RELEASE_URL}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Direct APK: ${APK_URL}" >> "$GITHUB_STEP_SUMMARY"

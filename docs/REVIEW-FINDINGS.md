@@ -40,4 +40,24 @@ This follow-up work is separate from the original 14 findings and is tracked in 
 | Safe exports | EMI, RD/SIP and Goal CSV use `toCSV()`; print uses `printHtml()` with escaped values; scenario names are escaped in HTML. | `scripts/check.js`, existing CSV injection tests |
 | Phase 4 polish | `role="tab"`, `aria-selected`, `aria-controls`, `aria-live="polite"` result regions, `scope="col"` headers, typed buttons, mobile CSS, docs, `package.json` 1.5.0 bump and an expanded manual smoke checklist. | `scripts/check.js`, `BUG-REPORT.md`, `CHANGELOG.md` |
 
-The FD interest tab remains BS-only and its original output is preserved; EMI, RD/SIP and Goal planner support BS and AD. `npm run verify` now runs 20 static checks and 45 Node tests. No browser automation was run; manual smoke testing remains on the release checklist.
+The FD interest tab remains BS-only and its original output is preserved; EMI, RD/SIP and Goal planner support BS and AD.
+
+## 2026-12-17 ranked review (13 findings)
+
+All 13 findings from the 2026-12-17 review were remediated on branch `arena/98b28250-fd-manager-new-version` (see `BUG-REPORT.md` and `CHANGELOG.md` for details):
+
+| # | Area | Remediation | Verification |
+| --- | --- | --- | --- |
+| 1 | Inverted `diffDays*` comparisons | Fixed across `computeFdInterestSchedule`, `needsAttention`, `runAnalysis`, `reconcileDep`/`reconciliation`, `exportIcs`, `maturedBanner`. | `tests/regressions.test.js` |
+| 2 | Calculator engine edge cases | `src/finance-calculators.js`: 1-period `advance` EMI, strict `assertNumber`, `maturityDate` override, `k + 1 < periods` step-up guard, `assertSafePaise` overflow guards. | `tests/regressions.test.js`, `tests/finance-calculators.test.js` |
+| 3 | Finance & calendar accuracy | Compound delta `runInterestFor`, FY-clipped per-FD TDS in `runAnalysis`, `accrueBetween` in `quarterInterestCard`, >40 installments & actual/365 in `expectedInstallments`, AD clamp, BS upper bound, `amountInWords*`, weighted `avgRate`, `fmtPct`, local `todayAd*`. | `tests/regressions.test.js`, `tests/finance.test.js` |
+| 4 | Storage durability & atomicity | IDB v3 `maturityDate` index, abort-on-throw `tx`/`txMulti`, caller error isolation, `recoverFallbackIntoIDB()`, quota-retry attachment stripping, commit-before-mutate everywhere. | `tests/regressions.test.js`, `tests/storage.test.js` |
+| 5 | XSS, CSP & inline handlers | Removed all inline `on*=` (delegated `data-stop`), dropped `'unsafe-hashes'` and `<meta>` `frame-ancestors`, tightened `safeBase64`/`safeDataImageUrl`, escaped `.id`/`.key`/`fyLabel`/`bsKeyToShort`, `₹`→`₨`, `APP_VERSION` sync. | `scripts/check.js`, `tests/regressions.test.js` |
+| 6 | Backup/import parity | `brand`, `taxRates`, `aiBench`, `accent`, `interestRuns`, `calcScenarios` in plain & encrypted backups (merge/replace, 25 MB cap); `runImport` `append` remap & `merge` dedupe. | `tests/regressions.test.js`, `tests/calculator-storage.test.js` |
+| 7 | PIN lock hardening | `verifyCurrentPinPrompt`, `requireSubtleCrypto()`, `#app` `inert`, duplicate `lockApp()` guard, lock before hiding `#bootScreen`. | `tests/regressions.test.js`, `tests/security.test.js`, `scripts/check.js` |
+| 8 | UI, history stack & dead code | Unified `popstate` (drawer/modal), reliable dialog settlement, Android `printHtml` cleanup, wired `#bEncBackup`/`#autoLock`, removed 8 dead symbols & 2 unimplemented buttons, 4-side `--fd-safe-*` CSS, `#toastHost` z-index. | `tests/mobile-navigation.test.js`, `scripts/check.js` |
+| 9 | Android WebView wrapper | 4-side insets, `OnBackInvokedCallback`, `onRenderProcessGone`, `WebView` teardown, tightened `isLocal`, security headers, 32 MiB cap, `MediaStore` orphan cleanup, `printPage` guard, `values-v27`/`v28`, `data_extraction_rules.xml`, Gradle versioning & signing. | `scripts/check.js` (compilation blocked locally: no JDK/Gradle) |
+| 10 | Desktop Tauri 2 wrapper | `offline_guard` (`on_navigation`) in `desktop/src/lib.rs`, `withGlobalTauri: false`, `allowDowngrades: false`; kept `tauri-build = "=2.8.1"` (latest 2.x). | `scripts/check.js` (compilation blocked locally: no Rust/Cargo) |
+| 11 | CI workflows | Restricted auto-publish to `main`, checked `git diff --exit-code index.html`, pushed before `gh release create`, cached debug keystore, APK added to `SHA256SUMS.txt`, UTF-8/LF writes. | `scripts/check.js` |
+| 12 | Legacy MSI & encoding | Removed `FD-Manager-1.4.0-tauri.msi`, updated `SHA256SUMS.txt`, re-encoded `dist/desktop-download.html` to UTF-8/LF, updated `.gitattributes`. | `scripts/check.js`, `sha256sum -c` |
+| 13 | Tests, checker & docs | Fixed `scripts/check.js` line numbers & `node --check`, added `tests/regressions.test.js`, upgraded `load-app.js`, fixed `calculator-storage.test.js` prototype-pollution probe, updated all docs. | `npm run verify` |

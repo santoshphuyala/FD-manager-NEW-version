@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased — Python FastAPI + SQLite backend
+
+### Added
+
+- `backend/`: optional FastAPI + SQLite (WAL mode, ACID `BEGIN IMMEDIATE` transactions) backend serving `index.html` on `/` and REST endpoints under `/api/*` (`health`, `deposits` + `/summary`, `kv`, `audit`, `attachments`, atomic `store/commit` & `store/snapshot`, and v3 `backup` / `backup/restore` preserving PIN keys), with Pydantic v2 validation, prototype-pollution guards, optional `FD_API_TOKEN` auth, configurable body-size limit, optional CORS, and OpenAPI `/docs`.
+- `src/app.js`: opt-in same-origin `apiStore` activated only when `<meta name="fd-api-base" content="/api">` is injected by FastAPI at serve time. The standalone `index.html` on disk stays strictly offline (`connect-src 'none'`, zero network requests) for `file://`, Android, and Tauri.
+- `backend/tests/test_api.py` (pytest + `TestClient`) and `tests/api-store.test.js` (Node VM), plus a `backend` pytest job in `.github/workflows/ci.yml` and `npm run backend` / `npm run backend:test` scripts.
+
+## Unreleased — 2026-12-17 security, correctness, storage and wrapper hardening
+
+### Fixed
+
+- **Inverted `diffDays*` comparisons (`src/app.js`):** fixed across `computeFdInterestSchedule`, `needsAttention`, `runAnalysis` snoozed filter, `reconcileDep` / `reconciliation` loose receipts, `exportIcs` future payout filter, and `maturedBanner` oldest delay.
+- **Calculator engine (`src/finance-calculators.js`):** fixed 1-period `advance` EMI, rejected `null`/booleans/blank strings in `assertNumber`, added optional `maturityDate` override and `k + 1 < periods` step-up guard to `recurringDepositSchedule`, and added safe-integer paisa overflow guards (`assertSafePaise`) in RD/SIP and `goalProjection`.
+- **Finance & calendar (`src/app.js`):** exact compound delta in `runInterestFor`, FY-clipped per-FD TDS in `runAnalysis`, `accrueBetween` in `quarterInterestCard`, >40 installment support and actual/365 parity in `expectedInstallments`, AD month-end clamping in `calendarMonthsBetween`, BS range bounds (`2000–2199`), finite/negative/large-crore handling in `amountInWords` / `amountInWordsNe`, principal-weighted `avgRate`, local `todayAd*`, and exact `fmtPct` decimals.
+- **Storage & atomicity (`src/app.js`):** IndexedDB v3 replaces `maturity` index with `maturityDate`; `tx`/`txMulti` abort on throw; caller errors do not degrade `STORAGE_MODE`; `recoverFallbackIntoIDB()` restores `dirtyFromFallback` snapshots; `syncFallbackFromIDB()` retries without attachments on quota error; commit-before-mutate enforced across forms, renewals, trash, loans, quotes, certs, settings, PIN and clear-all (clearing auxiliary stores).
+- **Security & CSP (`src/app.js`, `src/index.template.html`, `scripts/build.js`):** removed all inline `on*=` handlers (delegated `data-stop`), dropped `'unsafe-hashes'` and ignored `frame-ancestors 'none'` from `<meta>` CSP, tightened `safeBase64` / `safeDataImageUrl` (2 MB cap), escaped all remaining `.id`/`.key` attributes and `bsKeyToShort`/`fyLabel` sites, replaced stray `₹` with `₨`, and synced `APP_VERSION` from `package.json`.
+- **Backup, import & PIN (`src/app.js`):** backup/restore parity for `brand`, `taxRates`, `aiBench`, `accent`, `interestRuns` and `calcScenarios` (plain & encrypted, merge & replace, 25 MB cap); `runImport` ID remapping (`append`) and in-batch dedupe (`merge`); PIN `verifyCurrentPinPrompt`, `requireSubtleCrypto()` error message, `#app` `inert` while locked, duplicate `lockApp()` guard, and locking before hiding `#bootScreen`.
+- **UI, navigation & dead code (`src/app.js`, `src/app.css`):** unified drawer/modal `popstate` handling, single-settlement `confirmDialog`/`promptDialog`, Android `printHtml` cleanup, removed dead symbols (`diffDaysJs2`, `liveStatus`, `NAV_GROUPS`, `renderPlannedCalculator`, `diffFields`, `L4`, `showAudit`, `isDesktopShell`) and unimplemented `#autoStartBtn`/`#bAudit` buttons, wired `#bEncBackup` and `#autoLock` idle reset, bridged all four `--fd-safe-*` CSS variables, and raised `#toastHost` z-index.
+- **Android & Desktop wrappers:** hardened `MainActivity.java` (4-side insets, API 33+ `OnBackInvokedCallback`, API 26+ `onRenderProcessGone`, `WebView` teardown, tightened `isLocal`, `X-Frame-Options`/COOP/CORP/`Permissions-Policy`, 32 MiB `saveBase64` cap, `MediaStore` orphan cleanup, `printPage` guard), split API-level styles (`values-v27`/`values-v28`), added `data_extraction_rules.xml`, synced `build.gradle` versioning with `package.json` and optional release signing, added `offline_guard` (`on_navigation`) in `desktop/src/lib.rs`, and set `withGlobalTauri: false` and `allowDowngrades: false` in `desktop/tauri.conf.json`.
+- **CI & repo hygiene:** restricted auto-publish workflows to `main`, added `git diff --exit-code index.html`, reordered git push before GitHub Release creation, cached/restored Android debug keystore, updated `SHA256SUMS.txt` in `android-apk.yml` (now including the APK), forced UTF-8/LF writes in Python steps, re-encoded `dist/desktop-download.html` from cp1252/CRLF to UTF-8/LF, updated `.gitattributes`, and removed the unverified legacy `FD-Manager-1.4.0-tauri.msi`.
+
+### Verification
+
+- Added `tests/regressions.test.js`, expanded `tests/mobile-navigation.test.js`, tightened `tests/calculator-storage.test.js` (`JSON.parse` prototype-pollution probe), upgraded `tests/helpers/load-app.js` (IDB abort rollback, `asyncHistory`, `crypto` override, `#app`), and refreshed `scripts/check.js`.
+- Note: local `npm run verify` and `sha256sum -c SHA256SUMS.txt` pass; Android (`java`/`gradle`), Desktop (`cargo`/`rustc`), and browser E2E builds remain blocked by missing local toolchains and must be run in CI / on target devices.
+
 ## Unreleased — touch-friendly mobile navigation
 
 ### Fixed

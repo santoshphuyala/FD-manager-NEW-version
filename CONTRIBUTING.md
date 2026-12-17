@@ -10,7 +10,7 @@ Thanks for helping improve FD Manager.
 4. Add or update a test in `tests/` for every behavioural change. Static invariants belong in `scripts/check.js`.
 5. Update `docs/REVIEW-FINDINGS.md` when a reviewed finding changes status, and `CHANGELOG.md` for user-visible changes.
 6. Keep the app offline: no network calls, external scripts/styles, `eval`, `new Function` or `window.open`.
-7. Keep the single-file build reproducible. `scripts/build.js` concatenates `src/finance-calculators.js` before `src/app.js` and recomputes the CSP script hash. Any new inline event handler requires a hash update in `scripts/build.js` and `src/index.template.html`.
+7. Keep the single-file build reproducible. `scripts/build.js` concatenates `src/finance-calculators.js` before `src/app.js`, injects `APP_VERSION` from `package.json`, and recomputes the CSP script hash. **Do not add inline `on*=` HTML event handler attributes** — the CSP excludes `'unsafe-hashes'` and `scripts/build.js` fails the build if any are present. Use `addEventListener`, delegated `data-*` attributes (e.g. `data-stop`), or `.onclick` assignments instead.
 
 ## Local workflow
 
@@ -26,7 +26,7 @@ Open `index.html` directly for a manual smoke test. The Node tests use a VM with
 
 ## Android debug APK
 
-The Android wrapper under `android/` is built by `.github/workflows/android-apk.yml`; each successful build attaches the APK and checksum to a per-commit prerelease GitHub Release and commits the APK, checksum and `dist/download.html` to the active branch. To build locally, install JDK 17, Android SDK platform 35, build-tools 35.0.0 and Gradle 8.9, then:
+The Android wrapper under `android/` is built by `.github/workflows/android-apk.yml` on pushes to `main` (or manual dispatch); each successful build commits the APK, checksum, `dist/download.html` and updated `SHA256SUMS.txt` to `main`, then attaches the APK and checksum to a per-commit prerelease GitHub Release. To build locally, install JDK 17, Android SDK platform 35, build-tools 35.0.0 and Gradle 8.9, then:
 
 ```bash
 npm ci
@@ -35,11 +35,11 @@ cd android
 gradle assembleDebug --no-daemon
 ```
 
-See `android/README.md` for install steps. Record manual device results in `BUG-REPORT.md`; no device automation is available in CI. The Android and desktop release workflows share a concurrency group and rebase/retry their publish commits; the desktop workflow also keeps `SHA256SUMS.txt` in sync with rebuilt installers.
+See `android/README.md` for install steps and optional release signing env vars. Record manual device results in `BUG-REPORT.md`; no device automation is available in CI. The Android and desktop release workflows share a concurrency group, rebase/retry their publish commits before creating a release, and keep `SHA256SUMS.txt` in sync with rebuilt binaries.
 
 ## Desktop setup (Tauri 2)
 
-The Windows setup files are built by `.github/workflows/desktop-setup.yml`. Each successful build attaches unsigned NSIS `.exe` and WiX `.msi` installers, their combined checksum and `desktop-download.html` to a per-commit prerelease GitHub Release, then commits the same files under `dist/` on the active branch. To build locally on Windows, install Node 22+, Rust 1.92+, WebView2, WiX 3.14 and NSIS 3.10, then:
+The Windows setup files are built by `.github/workflows/desktop-setup.yml` on pushes to `main` (or manual dispatch). Each successful build commits unsigned NSIS `.exe` and WiX `.msi` installers, their combined checksum, `desktop-download.html` and updated `SHA256SUMS.txt` to `main`, then attaches the same files to a per-commit prerelease GitHub Release. To build locally on Windows, install Node 22+, Rust 1.92+, WebView2, WiX 3.14 and NSIS 3.10, then:
 
 ```bash
 npm ci

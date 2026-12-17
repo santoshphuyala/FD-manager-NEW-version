@@ -13,7 +13,7 @@ npm ci
 npm run verify      # build + static checks + Node tests
 ```
 
-Then open `index.html` directly, or serve the folder with any static file server. The app uses IndexedDB when available.
+Then open `index.html` directly, or serve the folder with any static file server. The app uses IndexedDB when available. Note: Web Crypto (`crypto.subtle`) is required for PIN lock and encrypted backups and is only exposed in secure contexts (`https://`, `localhost`, or `127.0.0.1` — not plain HTTP LAN URLs).
 
 ## Source layout
 
@@ -23,57 +23,71 @@ Then open `index.html` directly, or serve the folder with any static file server
 | `src/app.css` | All styles |
 | `src/finance-calculators.js` | Pure, unit-testable calculator engine loaded before the UI script |
 | `src/app.js` | BS/AD calendar, calculator hub, FD maths, storage, UI and exports |
-| `scripts/build.js` | Inlines CSS/JS and computes the CSP script hash |
+| `scripts/build.js` | Inlines CSS/JS, injects `APP_VERSION` from `package.json`, and computes the CSP script hash |
 | `scripts/check.js` | Static repository checks |
-| `tests/` | Node `node:test` suites loaded in a VM |
+| `tests/` | Node `node:test` suites loaded in a VM (plus direct calculator unit tests) |
+| `android/` | Minimal offline Android WebView wrapper |
+| `backend/` | Optional Python FastAPI + SQLite REST backend serving `/` and `/api/*` (see `backend/README.md`) |
 | `desktop/` | Tauri 2 Windows setup source, CI build and unsigned installers |
 | `index.html` | Generated, checked-in single-file deliverable |
 | `BUG-REPORT.md` | Current review status and verification notes |
-| `docs/REVIEW-FINDINGS.md` | Map of the 14 review findings to fixes/tests |
+| `docs/REVIEW-FINDINGS.md` | Map of review findings to fixes and tests |
 | `docs/FINANCIAL-CALCULATOR-ROADMAP.md` | Calculator expansion plan and implementation status |
-| `docs/FINANCIAL-CALCULATOR-ROADMAP.md` | Proposed plan for EMI, RD/SIP and goal-planning calculators |
 
 ## Build and verification
 
 ```bash
 npm run build       # regenerate index.html from src/
-npm run check       # static checks: CSP, dedupe, docs, checksum, etc.
-npm test            # Node VM unit tests
+npm run check       # static checks: CSP, dedupe, docs, checksums, wrappers, workflows
+npm test            # Node unit and VM tests
 npm run verify      # all of the above, in order
 ```
 
-CI runs `npm run verify` on pushes and pull requests via `.github/workflows/ci.yml`. Node 22 or newer is required. There are no runtime npm dependencies.
+### Optional Python FastAPI backend
+
+```bash
+python3 -m venv backend/.venv
+backend/.venv/bin/pip install -r backend/requirements-dev.txt
+npm run backend       # serves UI at http://localhost:8080/ and Swagger docs at /docs
+npm run backend:test  # runs pytest backend/tests
+```
+
+When served by FastAPI, `/` rewrites `connect-src 'none'` to `connect-src 'self'` and injects `<meta name="fd-api-base" content="/api">` without changing the inlined script or its CSP hash, routing storage to a local SQLite database (`backend/data/fd_manager.db`). Standalone `index.html` on disk stays strictly offline (`connect-src 'none'`). See `backend/README.md` for endpoints, `FD_API_TOKEN` auth, and configuration.
+
+CI runs `npm run verify` and verifies `git diff --exit-code index.html` on pushes and pull requests via `.github/workflows/ci.yml`. Node 22 or newer is required. There are no runtime npm dependencies.
 
 ### Content Security Policy
 
-`index.html` declares a CSP with:
+`index.html` declares a `<meta>` CSP with:
 
-- `script-src` restricted to the SHA-256 hash of the single inlined script (`src/finance-calculators.js` concatenated before `src/app.js`), plus `'unsafe-hashes'` and the hash of the four `event.stopPropagation()` inline handlers;
+- `script-src` restricted solely to the SHA-256 hash of the single inlined script (`src/finance-calculators.js` concatenated before `src/app.js`) — **no** `'unsafe-inline'`, **no** `'unsafe-hashes'`, and **no** inline `on*=` event handler attributes;
 - `style-src 'self' 'unsafe-inline'` for the inlined stylesheet and dynamic inline styles;
 - `img-src 'self' data: blob:` for data-URI logos/attachments;
-- `default-src 'self' data: blob:`, `connect-src 'none'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`.
+- `default-src 'self' data: blob:`, `connect-src 'none'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`.
 
-`script-src` is deliberately **not** `'unsafe-inline'`. A changed script without a rebuild produces a CSP hash mismatch, so CI verifies that `index.html` is byte-for-byte reproducible from `src/`.
+Framing is blocked via the `X-Frame-Options: DENY` HTTP header in the Android WebView wrapper (because `frame-ancestors` is ignored inside `<meta>` CSP tags); when self-hosting `index.html`, serve `X-Frame-Options: DENY` or `Content-Security-Policy: frame-ancestors 'none'`. A changed script without a rebuild produces a CSP hash mismatch, so CI verifies that `index.html` is byte-for-byte reproducible from `src/`.
 
 ## Data, storage and security model
 
-- **Primary storage:** IndexedDB (`fdmanager`, version 2) with `deposits`, `kv`, `audit` and `attachments` stores. Saved calculator scenarios live in the `kv` store under `calcScenarios`; no schema migration is required.
-- **Durable fallback:** a localStorage shadow snapshot is kept in sync. If IndexedDB fails, the app switches to that snapshot rather than silently writing to volatile memory. Every fallback write is one `setItem`, so it is atomic at the browser-storage level.
-- **No durable backend:** if both IndexedDB and localStorage are blocked, writes fail loudly with `StorageUnavailableError`; the UI does not pretend data was saved. Settings shows the active mode and a shadow-copy warning.
-- **Atomic destructive operations:** replace/restore, trash/undelete, clear-all, bank rename and certificate deletion use `Store.commit(...)`, i.e. one IndexedDB transaction across all stores or one localStorage snapshot write. In-memory state is updated only after the commit succeeds.
-- **Backups:** plain JSON backups are sanitised and validated before import; v3 backups also include validated calculator scenarios and can be restored even when they contain zero deposits. Encrypted backups use PBKDF2-SHA256 (150,000 iterations) + AES-GCM. Backups never restore or overwrite the local PIN record.
-- **PIN lock:** a **screen lock only**, not disk encryption. New PINs are 6 digits, derived with PBKDF2-SHA256 (210,000 iterations, random 128-bit salt), with a persisted escalating lockout. Legacy single-SHA-256 PINs are upgraded on first successful unlock. Use an encrypted backup for confidentiality.
-- **Import/export safety:** data-URI logos and attachments are restricted to canonical base64 payloads and escaped before interpolation; modal titles/messages and insight text are escaped; CSV formula injection guards leading whitespace/control characters and ICS escapes CR/LF including in `UID`.
-- **Validation:** `normalizeDep()` rejects negative principal, rates outside 0–50%, TDS outside 0–100%, invalid BS dates and non-positive durations. UI handlers surface these errors instead of throwing unhandled rejections.
-- **Finance:** `depositMath()` accepts either a BS `{y,m,d}` object or a canonical BS date key. Cumulative FDs use the same compounding model in `expectedInstallments()`, `accrueBetween()`, reports and exports. `FINANCE_CALC` is a pure, paisa-rounded engine for EMI amortisation, RD/SIP future value and PV/FV/CAGR goal planning, with BS/AD due dates, nominal/effective rate conversion, timing, step-up, inflation views, CSV/print schedules and saved scenarios. `TAX_DEFAULTS` (6% individual / 15% organisation) is the single source of truth; the reconciliation window is `RECON_TOL` (30 days) and the UI text is generated from it.
+- **Primary storage:** IndexedDB (`fdmanager`, version 3) with `deposits` (indexed on `holder`, `bank`, `maturityDate`, `status`), `kv`, `audit` and `attachments` stores. Saved calculator scenarios live in `kv` under `calcScenarios`.
+- **Durable fallback & recovery:** a `localStorage` shadow snapshot (`fdmanager.fallback.v2`) is kept in sync (automatically retrying without binary attachments if `localStorage` quota is exceeded, recording `attachmentsOmitted: true`). If IndexedDB fails, the app switches to that snapshot and marks it `dirtyFromFallback: true`; on a subsequent load when IndexedDB is healthy again, `recoverFallbackIntoIDB()` restores those writes back into IndexedDB before rendering. Every fallback write is one `setItem`, so it is atomic at the browser-storage level.
+- **No durable backend:** if both IndexedDB and `localStorage` are blocked, writes fail loudly with `StorageUnavailableError`; the UI does not pretend data was saved. Caller/validation errors inside a transaction abort and roll back without degrading the active storage mode. Settings shows the active mode and any shadow-copy warning.
+- **Atomic writes:** replace/restore, renewals, trash/undelete, clear-all (including auxiliary `kv` stores), bank rename, certificate deletion, loan/quote/receipt/settings/PIN updates and scenario changes commit before updating in-memory state via `Store.commit(...)` (one IndexedDB transaction across all stores or one `localStorage` snapshot write).
+- **Backups:** plain JSON backups are sanitised and validated before import; v3 backups include deposits, auxiliary records (`receipts`, `loans`, `quotes`, `certChecks`, `trash`, `interestRuns`), `settings`, `brand`, `taxRates`, `aiBench` and validated `calcScenarios`, and can be restored even when they contain zero deposits. Encrypted backups use PBKDF2-SHA256 (150,000 iterations) + AES-GCM and support both merge and replace modes. Backups never restore or overwrite the local PIN record.
+- **PIN lock:** a **screen lock only**, not disk encryption. New PINs are 6 digits, derived with PBKDF2-SHA256 (210,000 iterations, random 128-bit salt), with a persisted escalating lockout and current-PIN verification before changing or disabling. Legacy single-SHA-256 PINs are upgraded on first successful unlock. While locked, `#app` is marked `inert` and the lock overlay is mounted before hiding `#bootScreen`. Use an encrypted backup for confidentiality.
+- **Import/export safety:** data-URI logos and attachments are restricted to canonical base64 payloads (with length/size caps) and escaped before interpolation; modal titles/messages, insight text, IDs, dates and certificate/interest-run fields are escaped; CSV formula injection guards leading whitespace/control characters and ICS escapes CR/LF including in `UID`.
+- **Validation:** `normalizeDep()` rejects negative principal, rates outside 0–50%, TDS outside 0–100%, invalid or out-of-range BS dates (outside 2000–2199) and non-positive durations. UI handlers surface these errors instead of throwing unhandled rejections.
+- **Finance:** `depositMath()` accepts either a BS `{y,m,d}` object or a canonical BS date key. Cumulative FDs use the same compounding model in `expectedInstallments()`, `accrueBetween()`, `runInterestFor()`, `computeFdInterestSchedule()`, reports and exports. `FINANCE_CALC` is a pure, paisa-rounded engine with strict numeric validation and safe-integer overflow guards for EMI amortisation, RD/SIP future value and PV/FV/CAGR goal planning, with BS/AD due dates, nominal/effective rate conversion, timing, step-up, inflation views, CSV/print schedules and saved scenarios. `TAX_DEFAULTS` (6% individual / 15% organisation) is the single source of truth; the reconciliation window is `RECON_TOL` (30 days) and the UI text is generated from it.
 
 ## Desktop and mobile notes
 
-`FD-Manager-1.4.0-tauri.msi` is a legacy, **unsigned and unverified** WiX/MSI artifact. Its SHA-256 is recorded in `SHA256SUMS.txt`; no Tauri source, signing certificate, reproducible build recipe or Android APK source was present for that artifact. Treat it as untrusted unless you can independently verify it.
+The legacy, unverified `FD-Manager-1.4.0-tauri.msi` artifact has been removed from the repository and `SHA256SUMS.txt`.
 
-`desktop/` now contains a Tauri 2 Windows build. `.github/workflows/desktop-setup.yml` builds unsigned NSIS `.exe` and WiX `.msi` setup files from the generated `index.html`, attaches them to a per-commit prerelease (`desktop-setup-<short-sha>`), and commits the installers, checksums and `desktop-download.html` under `dist/`. See `desktop/README.md` for build steps and limitations. These are CI-built test installers, **not signed releases**.
+`desktop/` contains a Tauri 2 Windows build with an offline `on_navigation` guard, `withGlobalTauri: false`, and `allowDowngrades: false`. `.github/workflows/desktop-setup.yml` builds unsigned NSIS `.exe` and WiX `.msi` setup files from the generated `index.html` on pushes to `main` (or manual `workflow_dispatch`), commits the installers, checksums, `SHA256SUMS.txt` and `desktop-download.html` under `dist/`, and attaches them to a per-commit prerelease (`desktop-setup-<short-sha>`). See `desktop/README.md` for build steps and limitations. These are CI-built test installers, **not signed releases**.
 
-For device testing, `android/` contains a minimal offline WebView shell that implements the optional `AndroidHost` bridge at the end of `src/app.js`. Each `.github/workflows/android-apk.yml` build attaches `FD-Manager-1.5.0-debug.apk` and its checksum to a per-commit prerelease GitHub Release (`android-debug-<short-sha>`) and commits the same files plus `download.html` under `dist/`. See `android/README.md` for local build and `adb install -r FD-Manager-1.5.0-debug.apk` instructions. The wrapper serves the generated `index.html` from a secure local HTTPS origin, intercepts all requests from app assets, blocks external navigation, supports the hidden file input used by backup restore/import, honours `width=device-width`, and applies display-cutout safe-area spacing to the top controls. On narrow screens the ☰ drawer keeps its brand and close button fixed while `.side-scroll` scrolls through all 18 navigation options; nav items, tabs, top-bar and modal controls use 44px+ touch targets, and scrim, Escape, or hardware back close the drawer. It is a test build only, not a release-signed APK.
+For device testing, `android/` contains a minimal offline WebView shell that implements the optional `AndroidHost` bridge at the end of `src/app.js`. Each `.github/workflows/android-apk.yml` build runs on pushes to `main` (or `workflow_dispatch`), commits `FD-Manager-1.5.0-debug.apk`, its checksum, `download.html` and updated `SHA256SUMS.txt`, and attaches the APK and checksum to a per-commit prerelease GitHub Release (`android-debug-<short-sha>`). See `android/README.md` for local build, optional release signing, and `adb install -r FD-Manager-1.5.0-debug.apk` instructions. The wrapper serves the generated `index.html` from `https://fd-manager.local/`, intercepts all requests locally, blocks external navigation, injects all four `--fd-safe-{top,bottom,left,right}` insets, uses `OnBackInvokedCallback` on Android 13+, recovers from WebView renderer crashes, disables Android cloud backup / device transfer, caps `saveBase64` exports at 32 MiB, and keeps debug/release versioning synced with `package.json`.
+
+> **Note on tracked `dist/` binaries:** after editing `src/`, `android/`, or `desktop/` locally, the checked-in `dist/FD-Manager-1.5.0-*` binaries remain at the last CI-built revision (matching `SHA256SUMS.txt`) until rebuilt by CI on `main` (or via `workflow_dispatch`).
 
 ## Contributing
 

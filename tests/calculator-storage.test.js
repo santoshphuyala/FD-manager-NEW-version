@@ -49,7 +49,8 @@ test('sanitizeCalcScenarios validates tools, calendars and strips unsafe fields'
     { id: 'calc_a', tool: 'emi', name: 'duplicate id', calendar: 'ad', input: emiInput },
     { id: 'calc_e', tool: 'emi', name: 'polluted', calendar: 'ad', input: { ...emiInput, ['__proto__']: { polluted: true } } }
   ];
-  const clean = app.run(`sanitizeCalcScenarios(${JSON.stringify(raw)})`);
+  const rawJson = JSON.stringify(raw);
+  const clean = app.run(`sanitizeCalcScenarios(JSON.parse(${JSON.stringify(rawJson)}))`);
   const ids = Array.from(clean, x => x.id);
   assert.deepEqual(ids, ['calc_a', 'calc_b', 'calc_e']);
   assert.equal(clean[0].name, '<b>Home loan</b>');

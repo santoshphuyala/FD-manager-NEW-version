@@ -62,3 +62,35 @@ test('hardware back / popstate closes the drawer without an extra history pop', 
   assert.equal(app.window.history.state, null);
   assert.equal(app.run('sideHistoryOpen'), false);
 });
+
+test('async popstate from closing the drawer does not close a freshly reopened drawer', async () => {
+  const app = loadApp({ asyncHistory: true });
+  const { side } = drawerElements(app);
+  app.run('setSide(true)');
+  assert.equal(side.classList.contains('open'), true);
+  app.run('closeSide()');
+  app.run('setSide(true)');
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(side.classList.contains('open'), true);
+  assert.equal(app.run('sideHistoryOpen'), true);
+
+  app.window.history.back();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(side.classList.contains('open'), false);
+});
+
+test('modal owns a history entry, closes on back, and settles confirm/prompt dialogs on dismiss', async () => {
+  const app = loadApp();
+  const confirmP = app.run('confirmDialog({ title: "Test", message: "Proceed?" })');
+  assert.equal(app.run('Modal.isOpen()'), true);
+  assert.equal(app.window.history.state.fdModal, true);
+
+  app.window.history.back();
+  assert.equal(app.run('Modal.isOpen()'), false);
+  assert.equal(await confirmP, false);
+
+  const promptP = app.run('promptDialog({ title: "Name", label: "Enter" })');
+  assert.equal(app.run('Modal.isOpen()'), true);
+  app.run('Modal.close()');
+  assert.equal(await promptP, null);
+});

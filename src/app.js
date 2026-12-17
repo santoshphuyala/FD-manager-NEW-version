@@ -1,3 +1,5 @@
+const APP_VERSION = "1.5.0";
+
 const BS_DATA = [
   "303231323130303029302931","313132313131302930293030","313132323130302930293030","313231323130303029293031","303231323130303029302931","313132313131302930293030","313132323130302930293030","313231323130303029293031","313131323131293030292931","313132313131302930293030",
   "313132323130302930293030","313231323130303029293031","313131323131293030293030","313132313131302930293030","313132323130302930293030","313231323130303029293031","313131323131293030293030","313132313131302930293030","313231323130302930293030","313231323130303029302931",
@@ -164,7 +166,6 @@ function monthsDiffBs(start, end) {
   let months = y * 12 + m;
   if (d < 0) {
     months -= 1;
-    const prev = addMonthsBs(end, -1);
     const startMonthLen = bsMonthDays(start.y, start.m);
     const extra = Math.max(0, d + startMonthLen);
     return months + Math.min(1, extra / startMonthLen);
@@ -200,7 +201,9 @@ function parseAdKey(key) {
     ? { y, m: mo, d } : null;
 }
 function cleanAdKey(v) { const o = parseAdKey(v); return o ? adKey(o.y, o.m, o.d) : null; }
-function todayAdKey() { return formatAd(new Date()); }
+function todayAdObj() { const n = new Date(); return { y: n.getFullYear(), m: n.getMonth() + 1, d: n.getDate() }; }
+function todayAdStr() { const a = todayAdObj(); return adKey(a.y, a.m, a.d); }
+function todayAdKey() { return todayAdStr(); }
 function parseCalendarDate(value, calendar) {
   if (calendar === "ad") return cleanAdKey(value) ? parseAdKey(cleanAdKey(value)) : null;
   return cleanBsKey(value) ? parseBsKey(cleanBsKey(value)) : null;
@@ -278,7 +281,8 @@ function convertCalendarInputValue(value, oldCal, newCal) {
 function calendarMonthsBetween(a, b, calendar) {
   if (calendar === "bs") return Math.max(0, Math.floor(monthsDiffBs(a, b)));
   let months = (b.y - a.y) * 12 + (b.m - a.m);
-  if (b.d < a.d) months -= 1;
+  const lastDay = new Date(Date.UTC(b.y, b.m, 0)).getUTCDate();
+  if (b.d < Math.min(a.d, lastDay)) months -= 1;
   return Math.max(0, months);
 }
 function deriveSipPeriodsFromDates(startDate, endDate, calendar, ppy) {
@@ -288,6 +292,7 @@ function deriveSipPeriodsFromDates(startDate, endDate, calendar, ppy) {
   const periods = Math.floor(calendarMonthsBetween(a, b, calendar) / monthsPerPeriod);
   if (periods < 1 || periods > 600) return null;
   const used = addCalendarMonths(a, Math.round(periods * monthsPerPeriod), calendar);
+  if (!used) return null;
   return { periods, truncatedTailDays: Math.max(0, diffCalendarDays(used, b, calendar)) };
 }
 function buildContributionDueDates(start, calendar, periods, ppy, timing) {
@@ -322,15 +327,19 @@ const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const cleanStr = (v, max = 500) => String(v == null ? "" : v)
   .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
   .slice(0, max);
-/** Only canonical base64 payloads are accepted from backups. */
+/** Only canonical base64 payloads (non-empty, length multiple of 4) are accepted from backups. */
 function safeBase64(v) {
   const x = String(v == null ? "" : v).replace(/\s/g, "");
-  return /^[A-Za-z0-9+/]*={0,2}$/.test(x) ? x : "";
+  return x.length > 0 && x.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(x) ? x : "";
 }
-/** A restored backup may carry an arbitrary logo; allow only base64 raster/SVG data URLs. */
+const MAX_DATA_IMAGE_URL_LEN = 2 * 1024 * 1024;
+/** A restored backup may carry an arbitrary logo; allow only capped base64 raster/icon data URLs (no SVG). */
 function safeDataImageUrl(v) {
   const x = String(v == null ? "" : v).trim();
-  return /^data:image\/(png|jpe?g|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/i.test(x) ? x : "";
+  if (!x || x.length > MAX_DATA_IMAGE_URL_LEN) return "";
+  const m = /^data:image\/(png|jpe?g|gif|webp|x-icon|vnd\.microsoft\.icon);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(x);
+  if (!m || !safeBase64(m[2])) return "";
+  return x;
 }
 /** MIME values are interpolated into data: URLs; reject attribute-breaking characters. */
 function safeMimeType(v) {
@@ -368,13 +377,34 @@ function sanitizeAuxRecords(arr, max = 1000) {
     .filter(x => x && typeof x === "object" && !Array.isArray(x))
     .map(x => sanitizeJsonValue(x));
 }
+const ACCENT_KEYS = ["indigo", "teal", "rose", "amber", "sky"];
 function sanitizeSettings(s) {
   const x = s && typeof s === "object" ? s : {};
   return {
     lang: ["ne", "en"].includes(x.lang) ? x.lang : null,
     num: ["ne", "en"].includes(x.num) ? x.num : null,
-    memory: x.memory && typeof x.memory === "object" ? sanitizeJsonValue(x.memory) : null
+    accent: ACCENT_KEYS.includes(x.accent) ? x.accent : null,
+    memory: x.memory && typeof x.memory === "object" ? sanitizeJsonValue(x.memory) : null,
+    brand: x.brand && typeof x.brand === "object" ? sanitizeBrand(x.brand) : null
   };
+}
+function sanitizeTaxRates(v) {
+  if (!v || typeof v !== "object") return null;
+  const ind = +v.individual, org = +v.organization;
+  if (!Number.isFinite(ind) || !Number.isFinite(org) || ind < 0 || ind > 100 || org < 0 || org > 100) return null;
+  return { individual: ind, organization: org };
+}
+function sanitizeBenchmark(v) {
+  if (!v || typeof v !== "object") return null;
+  const out = {};
+  for (const k of ["short", "mid", "long"]) {
+    const b = v[k];
+    if (!b || typeof b !== "object") return null;
+    const min = +b.min, max = +b.max;
+    if (!Number.isFinite(min) || !Number.isFinite(max) || min < 0 || max > 50 || min > max) return null;
+    out[k] = { min, max };
+  }
+  return out;
 }
 function sanitizeAttachment(a) {
   if (!a || typeof a !== "object") return null;
@@ -386,8 +416,7 @@ function sanitizeAttachment(a) {
     size: Number.isFinite(+a.size) ? Math.max(0, +a.size) : Math.round(b64.length * 3 / 4), b64
   };
 }
-const todayBs = () => { const n = new Date(); return adToBs(new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()))); };
-const todayAdStr = () => { const n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0") + "-" + String(n.getDate()).padStart(2, "0"); };
+const todayBs = () => { const a = todayAdObj(); return adToBs(new Date(Date.UTC(a.y, a.m - 1, a.d))); };
 
 /* ---------------- money / number formatting ---------------- */
 let NUM_MODE = "en"; // en | ne
@@ -443,45 +472,57 @@ function fmtMoneyShort(n) {
 }
 const EN_ONES = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
 const EN_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+function fmtPct(n, maxDec = 2) {
+  if (n == null || !isFinite(+n)) return "—";
+  const rounded = (+n).toFixed(maxDec).replace(/\.?0+$/, "");
+  return NUM_MODE === "ne" ? toNeDigits(rounded) : rounded;
+}
 function twoDigitWords(n) {
   if (n < 20) return EN_ONES[n];
-  if (n >= 100) {                       // >99 crore/lakh/thousand groups used to print "undefined"
-    const hund = Math.floor(n / 100), rest = n % 100;
-    return EN_ONES[hund] + " hundred" + (rest ? " " + twoDigitWords(rest) : "");
-  }
+  if (n >= 100) return indianWordsEn(n);
   return EN_TENS[Math.floor(n / 10)] + (n % 10 ? "-" + EN_ONES[n % 10] : "");
+}
+function indianWordsEn(n) {
+  if (!n) return "";
+  const crore = Math.floor(n / 10000000); n %= 10000000;
+  const lakh = Math.floor(n / 100000); n %= 100000;
+  const thousand = Math.floor(n / 1000); n %= 1000;
+  const hundred = Math.floor(n / 100); n %= 100;
+  const parts = [];
+  if (crore) parts.push(indianWordsEn(crore) + " crore");
+  if (lakh) parts.push(twoDigitWords(lakh) + " lakh");
+  if (thousand) parts.push(twoDigitWords(thousand) + " thousand");
+  if (hundred) parts.push(EN_ONES[hundred] + " hundred");
+  if (n) parts.push((parts.length ? "and " : "") + twoDigitWords(n));
+  return parts.join(" ");
 }
 /** language-aware amount in words */
 function words(amount) {
   return LANG === "ne" ? amountInWordsNe(amount) : amountInWords(amount);
 }
 function amountInWords(num) {
-  const num0 = Math.round(num);
-  num = num0;
-  if (!num) return "Zero rupees only";
-  const crore = Math.floor(num / 10000000); num %= 10000000;
-  const lakh = Math.floor(num / 100000); num %= 100000;
-  const thousand = Math.floor(num / 1000); num %= 1000;
-  const hundred = Math.floor(num / 100); num %= 100;
-  const parts = [];
-  if (crore) parts.push(twoDigitWords(crore) + " crore");
-  if (lakh) parts.push(twoDigitWords(lakh) + " lakh");
-  if (thousand) parts.push(twoDigitWords(thousand) + " thousand");
-  if (hundred) parts.push(EN_ONES[hundred] + " hundred");
-  if (num) parts.push((parts.length ? "and " : "") + twoDigitWords(num));
-  const s = parts.join(" ");
-  return s.charAt(0).toUpperCase() + s.slice(1) + (Math.round(num0) === 1 ? " rupee only" : " rupees only");
+  if (!Number.isFinite(+num)) return "Zero rupees only";
+  const num0 = Math.round(+num);
+  if (!num0) return "Zero rupees only";
+  const neg = num0 < 0;
+  const abs = Math.abs(num0);
+  const s = (neg ? "minus " : "") + indianWordsEn(abs);
+  return s.charAt(0).toUpperCase() + s.slice(1) + (abs === 1 ? " rupee only" : " rupees only");
 }
 const NE_NUM = ["", "एक", "दुई", "तीन", "चार", "पाँच", "छ", "सात", "आठ", "नौ", "दश", "एघार", "बाह्र", "तेह्र", "चौध", "पन्ध्र", "सोह्र", "सत्र", "अठार", "उन्नाइस", "बीस"];
-function neNumWords(n) { return n <= 20 ? NE_NUM[n] : fmtNum(n); }
+function neNumWords(n) { return n >= 0 && n <= 20 ? NE_NUM[n] : fmtNum(n); }
 function amountInWordsNe(num) {
-  num = Math.round(num);
-  if (!num) return "शून्य रुपैयाँ मात्र";
+  if (!Number.isFinite(+num)) return "शून्य रुपैयाँ मात्र";
+  const num0 = Math.round(+num);
+  if (!num0) return "शून्य रुपैयाँ मात्र";
+  const neg = num0 < 0;
+  num = Math.abs(num0);
   const crore = Math.floor(num / 10000000); num %= 10000000;
   const lakh = Math.floor(num / 100000); num %= 100000;
   const thousand = Math.floor(num / 1000); num %= 1000;
   const hundred = Math.floor(num / 100); num %= 100;
   const p = [];
+  if (neg) p.push("ऋण");
   if (crore) p.push(neNumWords(crore) + " करोड");
   if (lakh) p.push(neNumWords(lakh) + " लाख");
   if (thousand) p.push(neNumWords(thousand) + " हजार");
@@ -638,12 +679,15 @@ function toast(msg, opts = {}) {
   while (host.children.length > 3) host.firstChild.remove();
 }
 
+let modalPendingBack = 0;
 const Modal = {
+  _historyOpen: false,
+  _onClose: null,
   open(html, opts = {}) {
-    this.close(true); // never stack / never duplicate windows
+    this.close(true, false, true); // replace atomically, reusing history entry if already open
     const wrap = document.createElement("div");
     wrap.className = "modal-wrap" + (opts.sheet ? " sheet" : "");
-    wrap.innerHTML = `<div class="modal-backdrop"></div><div class="modal ${opts.size || ""}" role="dialog" aria-modal="true">
+    wrap.innerHTML = `<div class="modal-backdrop"></div><div class="modal ${esc(opts.size || "")}" role="dialog" aria-modal="true">
       ${opts.title ? `<div class="modal-head"><div><h3>${esc(opts.title)}</h3>${opts.sub ? `<p class="muted sm">${esc(opts.sub)}</p>` : ""}</div><button class="icon-btn modal-x" aria-label="Close">✕</button></div>` : ""}
       <div class="modal-body">${html}</div>
       ${opts.footer ? `<div class="modal-foot">${opts.footer}</div>` : ""}
@@ -654,33 +698,54 @@ const Modal = {
     $(".modal-backdrop", wrap).onclick = () => { if (opts.dismissable !== false) this.close(); };
     const x = $(".modal-x", wrap); if (x) x.onclick = () => this.close();
     this._el = wrap;
+    this._onClose = typeof opts.onClose === "function" ? opts.onClose : null;
+    if (!this._historyOpen && typeof window !== "undefined" && window.history && typeof window.history.pushState === "function") {
+      try { window.history.pushState({ fdModal: true }, ""); this._historyOpen = true; }
+      catch (e) { this._historyOpen = false; }
+    }
     if (opts.onMount) opts.onMount(wrap);
     return wrap;
   },
-  close(silent) {
+  close(silent, fromPop, keepHistory) {
     const el = this._el;
-    if (!el) return;
+    const onClose = this._onClose;
     this._el = null;
-    if (silent) { el.remove(); document.body.classList.remove("modal-open"); return; }
-    el.classList.remove("in");
-    setTimeout(() => { el.remove(); if (!$(".modal-wrap")) document.body.classList.remove("modal-open"); }, 200);
+    this._onClose = null;
+    if (el) {
+      if (silent) { el.remove(); document.body.classList.remove("modal-open"); }
+      else {
+        el.classList.remove("in");
+        setTimeout(() => { el.remove(); if (!$(".modal-wrap")) document.body.classList.remove("modal-open"); }, 200);
+      }
+    }
+    if (!keepHistory && this._historyOpen) {
+      this._historyOpen = false;
+      if (!fromPop && typeof window !== "undefined" && window.history && typeof window.history.back === "function") {
+        modalPendingBack++;
+        try { window.history.back(); } catch (e) { modalPendingBack = Math.max(0, modalPendingBack - 1); }
+      }
+    }
+    if (onClose) { try { onClose(); } catch (e) { } }
   },
   isOpen() { return !!this._el; }
 };
 
 function confirmDialog({ title, message, confirmText = "Confirm", danger = false, extra, result }) {
   return new Promise(resolve => {
-    const wrap = Modal.open(
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; resolve(v); };
+    Modal.open(
       `<div class="confirm-body"><div class="confirm-ico ${danger ? "danger" : ""}">${danger ? "🗑️" : "❓"}</div><p>${esc(message)}</p>${extra || ""}</div>`,
       {
         title, size: "sm",
         footer: `<button class="btn ghost" data-no>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" data-yes>${esc(confirmText)}</button>`,
+        onClose: () => finish(false),
         onMount(w) {
-          $("[data-no]", w).onclick = () => { Modal.close(); resolve(false); };
+          $("[data-no]", w).onclick = () => { finish(false); Modal.close(); };
           $("[data-yes]", w).onclick = () => {
             const extraEl = $("[data-extra-input]", w);
             const value = result ? result(w) : extraEl ? extraEl.value : true;
-            Modal.close(); resolve(value);
+            finish(value); Modal.close();
           };
         }
       }
@@ -690,10 +755,13 @@ function confirmDialog({ title, message, confirmText = "Confirm", danger = false
 
 /* ---------------- print (single job, never a popup window) ---------------- */
 let PRINTING = false;
+let PRINT_CLEANUP = null;
 function printHtml(title, bodyHtml, opts = {}) {
   if (PRINTING) { toast("A print job is already being prepared…", { type: "info" }); return; }
+  if (PRINT_CLEANUP) { PRINT_CLEANUP(); PRINT_CLEANUP = null; }
   PRINTING = true;
   const host = $("#printHost");
+  const onAndroid = document.documentElement.classList.contains("on-android");
   host.classList.toggle("print-wide", !!opts.wide);
   const brand = (typeof S !== "undefined" && S.brand) || {};
   const safeLogo = safeDataImageUrl(brand.logo);
@@ -704,34 +772,53 @@ function printHtml(title, bodyHtml, opts = {}) {
     </div>${bodyHtml}
     <div class="print-foot">FD Manager — generated ${esc(new Date().toLocaleString())} · Developed by Santosh Phuyal</div></div>`;
   let cleaned = false;
+  const onVis = () => { if (!document.hidden && !PRINTING) cleanup(); };
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true; PRINTING = false;
+    if (PRINT_CLEANUP === cleanup) PRINT_CLEANUP = null;
     window.removeEventListener("afterprint", cleanup);
+    document.removeEventListener("visibilitychange", onVis);
     host.innerHTML = "";
     document.body.classList.remove("printing", "print-landscape");
     host.classList.remove("print-wide");
   };
+  PRINT_CLEANUP = cleanup;
   window.addEventListener("afterprint", cleanup);
+  document.addEventListener("visibilitychange", onVis);
   document.body.classList.toggle("print-landscape", !!opts.wide);
   let pg = document.getElementById("pageOrient");
   if (!pg) { pg = document.createElement("style"); pg.id = "pageOrient"; document.head.appendChild(pg); }
   pg.textContent = opts.wide ? "@page { size: A4 landscape; margin: 9mm 8mm; }" : "@page { size: A4 portrait; margin: 12mm 10mm; }";
   document.body.classList.add("printing");
-  // window.print() blocks until the dialog closes in desktop browsers;
-  // the fallback timer covers browsers where it returns immediately.
+  // window.print() blocks until the dialog closes in desktop browsers.
+  // On Android WebView printPage() returns immediately while the system preview
+  // stays open, so keep #printHost populated until afterprint / visibility
+  // return / the next print job instead of wiping it after 4 seconds.
   requestAnimationFrame(() => setTimeout(() => {
     try { window.print(); } catch (e) { }
-    setTimeout(cleanup, 4000);
+    if (onAndroid) {
+      PRINTING = false;
+    } else {
+      setTimeout(cleanup, 4000);
+    }
   }, 140));
 }
 
 /* ---------------- misc ---------------- */
+function requireSubtleCrypto() {
+  const c = (typeof globalThis !== "undefined" && globalThis.crypto) || (typeof crypto !== "undefined" && crypto);
+  if (!c || !c.subtle) {
+    throw new Error("WebCrypto (crypto.subtle) requires a secure context (HTTPS, localhost, or the installed app).");
+  }
+  return c;
+}
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 function daysWord(n) { return n === 1 ? "1 day" : n + " days"; }
 async function sha256Hex(str) {
+  const c = requireSubtleCrypto();
   const buf = new TextEncoder().encode(str);
-  const h = await crypto.subtle.digest("SHA-256", buf);
+  const h = await c.subtle.digest("SHA-256", buf);
   return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 function randomId(n = 10) {
@@ -753,18 +840,21 @@ function parseAmount(v) {
 /* ---------------- prompt dialog (single modal, promise based) ---------------- */
 function promptDialog({ title, label, hint, type = "text", value = "", confirmText = "OK" }) {
   return new Promise(resolve => {
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; resolve(v); };
     Modal.open(`
       <div class="prompt-body">
         <div class="field"><label>${esc(label || "")}</label>
-          <input id="pdInput" class="input" type="${type}" value="${esc(value)}" ${type === "password" ? 'autocomplete="new-password"' : ""}></div>
+          <input id="pdInput" class="input" type="${esc(type)}" value="${esc(value)}" ${type === "password" ? 'autocomplete="new-password"' : ""}></div>
         ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
       </div>`, {
       title, size: "sm",
       footer: `<button class="btn ghost" data-no>${t("cancel")}</button><button class="btn primary" data-yes>${esc(confirmText)}</button>`,
+      onClose: () => finish(null),
       onMount(w) {
         const inp = $("#pdInput", w);
         setTimeout(() => inp && inp.focus(), 60);
-        const done = v => { Modal.close(); resolve(v); };
+        const done = v => { finish(v); Modal.close(); };
         $("[data-no]", w).onclick = () => done(null);
         $("[data-yes]", w).onclick = () => done(inp.value);
         inp.onkeydown = e => { if (e.key === "Enter") done(inp.value); };
@@ -885,7 +975,7 @@ function t(key, fallback) {
 let IDB_OK = true;           // flips to false in sandboxed previews where IndexedDB is blocked
 const _mem = { deposits: new Map(), kv: new Map(), audit: [], attachments: new Map() };
 const DB_NAME = "fdmanager";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 let _db = null;
 
 function openDb() {
@@ -894,12 +984,22 @@ function openDb() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = e => {
       const db = e.target.result;
+      let st;
       if (!db.objectStoreNames.contains("deposits")) {
-        const st = db.createObjectStore("deposits", { keyPath: "id" });
+        st = db.createObjectStore("deposits", { keyPath: "id" });
         st.createIndex("holder", "holder", { unique: false });
         st.createIndex("bank", "bank", { unique: false });
-        st.createIndex("maturity", "maturity", { unique: false });
         st.createIndex("status", "status", { unique: false });
+      } else if (e.target.transaction) {
+        st = e.target.transaction.objectStore("deposits");
+      }
+      if (st) {
+        if (st.indexNames && typeof st.indexNames.contains === "function") {
+          if (st.indexNames.contains("maturity") && typeof st.deleteIndex === "function") st.deleteIndex("maturity");
+          if (!st.indexNames.contains("maturityDate")) st.createIndex("maturityDate", "maturityDate", { unique: false });
+        } else if (typeof st.createIndex === "function") {
+          st.createIndex("maturityDate", "maturityDate", { unique: false });
+        }
       }
       if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv", { keyPath: "k" });
       if (!db.objectStoreNames.contains("audit")) {
@@ -908,30 +1008,50 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains("attachments")) db.createObjectStore("attachments", { keyPath: "id" });
     };
-    req.onsuccess = () => { _db = req.result; resolve(_db); };
-    req.onerror = () => { IDB_OK = false; reject(req.error); };
+    req.onblocked = () => { reject(new Error("IndexedDB upgrade blocked by another open tab")); };
+    req.onsuccess = () => {
+      _db = req.result;
+      _db.onversionchange = () => { try { if (_db) _db.close(); } catch (e) { } _db = null; };
+      _db.onclose = () => { _db = null; };
+      resolve(_db);
+    };
+    req.onerror = () => { IDB_OK = false; reject(req.error || new Error("IndexedDB open failed")); };
   });
 }
 function tx(store, mode, fn) {
   return openDb().then(db => new Promise((res, rej) => {
     const t = db.transaction(store, mode);
-    const s = t.objectStore(store);
     let out;
-    const r = fn(s);
-    if (r && typeof r === "object" && "onsuccess" in r) r.onsuccess = () => { out = r.result; };
-    t.oncomplete = () => res(out);
-    t.onerror = () => rej(t.error);
-    t.onabort = () => rej(t.error);
+    let settled = false;
+    const fail = err => { if (!settled) { settled = true; rej(err); } };
+    t.oncomplete = () => { if (!settled) { settled = true; res(out); } };
+    t.onerror = () => fail(t.error || new Error("IndexedDB transaction failed"));
+    t.onabort = () => fail(t.error || new Error("IndexedDB transaction aborted"));
+    try {
+      const s = t.objectStore(store);
+      const r = fn(s);
+      if (r && typeof r === "object" && "onsuccess" in r) r.onsuccess = () => { out = r.result; };
+    } catch (err) {
+      try { if (typeof t.abort === "function") t.abort(); } catch (_) { }
+      fail(err);
+    }
   }));
 }
 function txMulti(stores, mode, fn) {
   return openDb().then(db => new Promise((res, rej) => {
     const t = db.transaction(stores, mode);
     let out;
-    fn(t, v => { out = v; });
-    t.oncomplete = () => res(out);
-    t.onerror = () => rej(t.error || new Error("IndexedDB transaction failed"));
-    t.onabort = () => rej(t.error || new Error("IndexedDB transaction aborted"));
+    let settled = false;
+    const fail = err => { if (!settled) { settled = true; rej(err); } };
+    t.oncomplete = () => { if (!settled) { settled = true; res(out); } };
+    t.onerror = () => fail(t.error || new Error("IndexedDB transaction failed"));
+    t.onabort = () => fail(t.error || new Error("IndexedDB transaction aborted"));
+    try {
+      fn(t, v => { out = v; });
+    } catch (err) {
+      try { if (typeof t.abort === "function") t.abort(); } catch (_) { }
+      fail(err);
+    }
   }));
 }
 /** Apply a list of storage operations in ONE transaction (or ONE localStorage write). */
@@ -1030,7 +1150,10 @@ function normalizeDep(d) {
   let maturityDate = cleanBsKey(d.maturityDate);
   if (!maturityDate || diffDaysBs(parseBsKey(startDate), parseBsKey(maturityDate)) <= 0) {
     const m = maturityFromDuration(parseBsKey(startDate), durationValue, durationUnit);
-    maturityDate = m ? bsKey(m.y, m.m, m.d) : startDate;
+    if (!m || !isValidBs(m.y, m.m, m.d)) {
+      throw new Error(`Maturity date is outside the supported BS range (${BS_MIN_YEAR}–${BS_MAX_YEAR})`);
+    }
+    maturityDate = bsKey(m.y, m.m, m.d);
   }
   const payout = ["monthly", "quarterly", "halfYearly", "yearly", "onMaturity", "atEnd", "cumulative"].includes(d.payout) ? d.payout : "onMaturity";
   const compounding = ["simple", "monthly", "quarterly", "halfYearly", "yearly"].includes(d.compounding) ? d.compounding : "quarterly";
@@ -1054,7 +1177,7 @@ function normalizeDep(d) {
     certStatus, certNo: cleanStr(d.certNo, 120).trim(), certBs: cleanBsKey(d.certBs),
     status, notes: cleanStr(d.notes, 2000),
     tags: Array.isArray(d.tags) ? d.tags.slice(0, 50).map(x => cleanStr(x, 80)) : [],
-    payouts: Array.isArray(d.payouts) ? d.payouts.slice(0, 500) : [],
+    payouts: Array.isArray(d.payouts) ? sanitizeAuxRecords(d.payouts, 500) : [],
     renewOf: cleanStr(d.renewOf, 120) || null,
     resolution, resolvedAt: cleanStr(d.resolvedAt, 60) || null, resolvedBs: cleanBsKey(d.resolvedBs),
     settledAmount: d.settledAmount != null && Number.isFinite(+d.settledAmount) ? +d.settledAmount : null,
@@ -1169,18 +1292,6 @@ function depositMath(dep, ref) {
     basis: BASIS
   };
 }
-/* tiny helper so depositMath never depends on another file's load order */
-function diffDaysJs2(a, b) { try { return diffDaysBs(a, b); } catch (e) { return 0; } }
-
-/** Status considering maturity vs today */
-function liveStatus(dep) {
-  if (dep.status === "closed") return "closed";
-  const m = parseBsKey(dep.maturityDate);
-  if (!m) return dep.status || "active";
-  const isMat = diffDaysBs(m, todayBs()) >= 0;
-  if (isMat && dep.status === "active") return "matured";
-  return dep.status === "matured" ? (isMat ? "matured" : "active") : dep.status || "active";
-}
 function depStatus(dep) {
   if (dep.status === "closed") return "closed";
   const m = parseBsKey(dep.maturityDate);
@@ -1194,7 +1305,7 @@ function isPendingMaturity(dep) {
   const m = parseBsKey(dep.maturityDate);
   return !!m && diffDaysBs(m, todayBs()) >= 0;
 }
-/** days to maturity; 0 = due today, >0 = overdue/matured days ago */
+/** days to maturity: 0 = due today, >0 = days remaining, <0 = overdue/matured days ago */
 function daysToMaturity(dep, ref) {
   const m = parseBsKey(dep.maturityDate);
   if (!m) return null;
@@ -1222,7 +1333,7 @@ function needsAttention(dep, ref) {
   const r = ref || todayBs();
   if (dep.status === "closed") return false;
   const snoozed = dep.reminderSnoozedBs ? parseBsKey(dep.reminderSnoozedBs) : null;
-  if (snoozed && diffDaysBs(r, snoozed) < 0) return false;
+  if (snoozed && diffDaysBs(r, snoozed) > 0) return false;
   return true;
 }
 
@@ -1248,7 +1359,7 @@ function depDiff(before, after) {
    one localStorage setItem(). If neither durable backend works, writes fail
    loudly instead of pretending to succeed. */
 const FALLBACK_KEY = "fdmanager.fallback.v2";
-let STORAGE_MODE = "indexeddb"; // indexeddb | localStorage | volatile
+let STORAGE_MODE = "indexeddb"; // api | indexeddb | localStorage | volatile
 let STORAGE_SHADOW_WARNING = false;
 let FALLBACK_LOADED = false;
 let SHADOW_TIMER = null;
@@ -1261,7 +1372,9 @@ const LS = (() => {
   } catch (e) { return null; }
 })();
 
-function emptySnapshot() { return { v: 2, deposits: [], kv: [], audit: [], attachments: [] }; }
+function emptySnapshot() {
+  return { v: 2, updatedAt: 0, dirtyFromFallback: false, attachmentsOmitted: false, deposits: [], kv: [], audit: [], attachments: [] };
+}
 function storageUnavailable() {
   const e = new Error("No durable storage is available. Export a backup and use a browser profile that allows IndexedDB or localStorage.");
   e.name = "StorageUnavailableError";
@@ -1276,6 +1389,9 @@ function readFallbackSnapshot() {
     if (!x || typeof x !== "object") return emptySnapshot();
     return {
       v: 2,
+      updatedAt: Number.isFinite(+x.updatedAt) ? +x.updatedAt : 0,
+      dirtyFromFallback: !!x.dirtyFromFallback,
+      attachmentsOmitted: !!x.attachmentsOmitted,
       deposits: Array.isArray(x.deposits) ? x.deposits : [],
       kv: Array.isArray(x.kv) ? x.kv : [],
       audit: Array.isArray(x.audit) ? x.audit : [],
@@ -1292,12 +1408,14 @@ function writeFallbackSnapshot(snap) {
     throw err;
   }
 }
+let FALLBACK_ATTACHMENTS_OMITTED = false;
 function loadFallbackIntoMemory() {
   const snap = readFallbackSnapshot();
   _mem.deposits = new Map(snap.deposits.filter(d => d && d.id).map(d => [d.id, d]));
   _mem.kv = new Map(snap.kv.filter(x => x && x.k != null).map(x => [x.k, x.v]));
   _mem.audit = snap.audit.slice();
   _mem.attachments = new Map(snap.attachments.filter(a => a && a.id).map(a => [a.id, a]));
+  FALLBACK_ATTACHMENTS_OMITTED = !!snap.attachmentsOmitted;
   FALLBACK_LOADED = true;
 }
 function commitMem(ops) {
@@ -1308,6 +1426,9 @@ function commitMem(ops) {
     audit: _mem.audit.slice(),
     attachments: [..._mem.attachments.values()]
   }, ops);
+  snap.updatedAt = Date.now();
+  snap.dirtyFromFallback = true;
+  snap.attachmentsOmitted = FALLBACK_ATTACHMENTS_OMITTED;
   // Persist first: if localStorage is full/unavailable, in-memory state
   // must remain exactly as it was before this operation.
   writeFallbackSnapshot(snap);
@@ -1332,7 +1453,62 @@ async function syncFallbackFromIDB() {
     t.onerror = () => rej(t.error);
     t.onabort = () => rej(t.error || new Error("IndexedDB snapshot aborted"));
   });
-  writeFallbackSnapshot(snap);
+  snap.updatedAt = Date.now();
+  snap.dirtyFromFallback = false;
+  snap.attachmentsOmitted = false;
+  try {
+    writeFallbackSnapshot(snap);
+    STORAGE_SHADOW_WARNING = false;
+  } catch (err) {
+    // If large certificate blobs exceed the ~5 MB localStorage quota, keep
+    // deposits/kv/audit mirrored without attachments and mark the shadow partial.
+    if (snap.attachments && snap.attachments.length) {
+      const compact = { ...snap, attachments: [], attachmentsOmitted: true };
+      try {
+        writeFallbackSnapshot(compact);
+        STORAGE_SHADOW_WARNING = true;
+        return;
+      } catch (_) { /* fall through to throw */ }
+    }
+    throw err;
+  }
+}
+/**
+ * Restore offline edits written during a localStorage-fallback session back
+ * into IndexedDB before overwriting the shadow copy.
+ */
+async function recoverFallbackIntoIDB() {
+  if (!LS || STORAGE_MODE !== "indexeddb") return false;
+  const snap = readFallbackSnapshot();
+  if (!snap.dirtyFromFallback) return false;
+  const ops = [
+    { type: "deposits.clear" },
+    { type: "deposits.putMany", value: snap.deposits },
+    { type: "kv.clear" },
+    ...snap.kv.map(x => ({ type: "kv.set", key: x.k, value: x.v })),
+    { type: "audit.clear" },
+    ...snap.audit.map(x => ({ type: "audit.add", value: x }))
+  ];
+  if (!snap.attachmentsOmitted) {
+    ops.push({ type: "attachments.clear" });
+    snap.attachments.forEach(a => ops.push({ type: "attachments.put", value: a }));
+  } else {
+    snap.attachments.forEach(a => ops.push({ type: "attachments.put", value: a }));
+  }
+  await real.commit(ops);
+  await syncFallbackFromIDB().catch(() => {
+    STORAGE_SHADOW_WARNING = true;
+    try { writeFallbackSnapshot({ ...snap, dirtyFromFallback: false }); } catch (_) { }
+  });
+  return true;
+}
+function isStorageBackendError(err) {
+  if (!err) return true;
+  const name = err.name || "";
+  const msg = String(err.message || "");
+  if (["ConstraintError", "DataCloneError", "DataError", "SyntaxError", "TypeError", "RangeError"].includes(name)) return false;
+  if (msg.startsWith("Unknown storage operation")) return false;
+  return true;
 }
 function scheduleShadowSync() {
   if (!LS || STORAGE_MODE !== "indexeddb" || typeof setTimeout === "undefined") return;
@@ -1393,17 +1569,130 @@ const mem = {
   commit: ops => commitMem(ops)
 };
 
+const API_TOKEN_KEY = "fdmanager.apiToken";
+const API_NOT_FOUND = Symbol("apiNotFound");
+function getApiBase() {
+  try {
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return "";
+    const meta = document.querySelector('meta[name="fd-api-base"]');
+    const raw = meta && typeof meta.getAttribute === "function" ? String(meta.getAttribute("content") || "").trim() : "";
+    if (!/^\/(?!\/)/.test(raw)) return "";
+    return raw.length > 1 ? raw.replace(/\/+$/, "") : raw;
+  } catch (e) { return ""; }
+}
+function getApiToken() {
+  try { return typeof sessionStorage !== "undefined" ? (sessionStorage.getItem(API_TOKEN_KEY) || "") : ""; }
+  catch (e) { return ""; }
+}
+function setApiToken(tok) {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (tok) sessionStorage.setItem(API_TOKEN_KEY, String(tok));
+    else sessionStorage.removeItem(API_TOKEN_KEY);
+  } catch (e) { /* ignore restricted sessionStorage */ }
+}
+async function apiRequest(method, path, body, opts = {}) {
+  const base = getApiBase();
+  if (!base) throw new Error("API backend is not configured");
+  if (typeof fetch !== "function") throw new Error("Fetch API is unavailable");
+  const headers = { Accept: "application/json" };
+  const tok = getApiToken();
+  if (tok) headers.Authorization = "Bearer " + tok;
+  const init = { method, headers, credentials: "same-origin" };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let timer = null;
+  if (typeof AbortController === "function" && opts.timeoutMs !== 0) {
+    const ctrl = new AbortController();
+    init.signal = ctrl.signal;
+    timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 15000);
+  }
+  try {
+    const res = await fetch(base + path, init);
+    if (res.status === 404 && opts.allow404) return API_NOT_FOUND;
+    const ct = (res.headers && typeof res.headers.get === "function" && res.headers.get("content-type")) || "";
+    const data = ct.toLowerCase().includes("application/json") ? await res.json() : null;
+    if (!res.ok) {
+      const err = new Error(data && data.detail ? String(data.detail) : `Server error (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function promptApiToken() {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const val = await promptDialog({
+      title: LANG === "ne" ? "API टोकन आवश्यक" : "API token required",
+      label: LANG === "ne" ? "सर्भर पहुँच टोकन राख्नुहोस्" : "Enter backend API token",
+      hint: "FD_API_TOKEN",
+      type: "password",
+      confirmText: LANG === "ne" ? "जडान गर्नुहोस्" : "Connect"
+    });
+    if (val === null) return false;
+    setApiToken(val.trim());
+    try {
+      await apiRequest("GET", "/kv/prefs", undefined, { allow404: true, timeoutMs: 5000 });
+      return true;
+    } catch (err) {
+      setApiToken("");
+      if (typeof toast === "function") {
+        toast(err && err.status === 401
+          ? (LANG === "ne" ? "गलत API टोकन" : "Invalid API token")
+          : (err && err.message ? err.message : "Connection failed"), { type: "error" });
+      }
+    }
+  }
+  return false;
+}
+const apiStore = {
+  all: () => apiRequest("GET", "/deposits"),
+  put: d => apiRequest("PUT", "/deposits/" + encodeURIComponent(d.id), d),
+  putMany: l => apiRequest("POST", "/deposits/bulk", { deposits: l || [] }),
+  remove: id => apiRequest("DELETE", "/deposits/" + encodeURIComponent(id), undefined, { allow404: true }),
+  removeMany: ids => apiRequest("POST", "/deposits/bulk-delete", { ids: ids || [] }),
+  clear: () => apiRequest("DELETE", "/deposits"),
+  kvGet: async (k, dflt) => {
+    const out = await apiRequest("GET", "/kv/" + encodeURIComponent(k), undefined, { allow404: true });
+    return out === API_NOT_FOUND ? dflt : out.v;
+  },
+  kvSet: (k, v) => apiRequest("PUT", "/kv/" + encodeURIComponent(k), { v }),
+  kvAll: () => apiRequest("GET", "/kv"),
+  kvClear: () => apiRequest("DELETE", "/kv"),
+  auditAdd: e => apiRequest("POST", "/audit", e || {}),
+  auditAll: () => apiRequest("GET", "/audit"),
+  auditClear: () => apiRequest("DELETE", "/audit"),
+  attachPut: a => apiRequest("PUT", "/attachments/" + encodeURIComponent(a.id), a),
+  attachGet: async id => {
+    const out = await apiRequest("GET", "/attachments/" + encodeURIComponent(id), undefined, { allow404: true });
+    return out === API_NOT_FOUND ? undefined : out;
+  },
+  attachAll: () => apiRequest("GET", "/attachments"),
+  attachRemove: id => apiRequest("DELETE", "/attachments/" + encodeURIComponent(id), undefined, { allow404: true }),
+  commit: ops => apiRequest("POST", "/store/commit", { ops: ops || [] }),
+  bootstrap: () => apiRequest("GET", "/store/bootstrap?auditLimit=50", undefined, { timeoutMs: 8000 })
+};
+
 Object.keys(real).forEach(name => {
   if (typeof real[name] !== "function") return;
   Store[name] = async (...args) => {
+    if (STORAGE_MODE === "api") return apiStore[name](...args);
     if (STORAGE_MODE === "indexeddb") {
       try {
         const out = await real[name](...args);
         if (WRITE_METHODS.has(name)) scheduleShadowSync();
         return out;
       } catch (err) {
-        // Refresh the shadow from the last readable IDB state before switching.
-        try { await syncFallbackFromIDB(); } catch (e) { console.warn("Shadow refresh failed", e); }
+        if (!isStorageBackendError(err)) throw err;
+        // Refresh the shadow from the last readable IDB state before switching,
+        // unless the shadow already holds unmerged fallback edits.
+        if (!readFallbackSnapshot().dirtyFromFallback) {
+          try { await syncFallbackFromIDB(); } catch (e) { console.warn("Shadow refresh failed", e); }
+        }
         activateFallback(err);
       }
     }
@@ -1453,6 +1742,7 @@ const S = {
     sip: defaultSipInput(), goal: defaultGoalInput(), selectedScenarioId: null
   },
   calcScenarios: [],
+  interestRuns: [],
   calMonth: null,
   receipts: [], loans: [], rateQuotes: [], tdsCerts: [], trash: [],
   brand: {}, aiBench: null,
@@ -1524,10 +1814,10 @@ function totals(list) {
         const t = todayBs();
         if (d._mat && d._mat.y === t.y && d._mat.m === t.m) o.thisMonth++;
       }
-      o.rateSum += d.rate; o.rateCount++;
+      o.rateSum += (+d.rate || 0) * (+d.principal || 0); o.rateCount++;
     }
   });
-  o.avgRate = o.rateCount ? o.rateSum / o.rateCount : 0;
+  o.avgRate = o.principal > 0 ? o.rateSum / o.principal : 0;
   return o;
 }
 
@@ -1538,7 +1828,7 @@ const NAV = [
   { id: "maturity", icon: "⚑", g: "portfolio" },
   { id: "ladder", icon: "▦", g: "portfolio" },
   { id: "cashflow", icon: "📈", g: "portfolio" },
-  { id: "reconcile", icon: "₹", g: "audit" },
+  { id: "reconcile", icon: "₨", g: "audit" },
   { id: "variance", icon: "≠", g: "audit" },
   { id: "tds", icon: "%", g: "audit" },
   { id: "certs", icon: "📄", g: "audit" },
@@ -1552,7 +1842,6 @@ const NAV = [
   { id: "trash", icon: "🗑", g: "data" },
   { id: "settings", icon: "⚙", g: "data" }
 ];
-const NAV_GROUPS = { portfolio: null, audit: null, tools: null, data: null };
 /** today formatted the way the current language wants it */
 function todayLabel(style) {
   const t0 = todayBs();
@@ -1579,6 +1868,7 @@ function navLabel(id) {
 }
 
 function renderShell() {
+  if (!ACCENTS[S.accent]) S.accent = "indigo";
   document.documentElement.style.setProperty("--p", ACCENTS[S.accent].p);
   document.documentElement.style.setProperty("--p2", ACCENTS[S.accent].p2);
   document.documentElement.style.setProperty("--grad", ACCENTS[S.accent].grad);
@@ -1595,7 +1885,7 @@ function renderShell() {
       ${NAV.map((n, i) => {
         const prev = i ? NAV[i - 1].g : null;
         const head = prev !== n.g ? `<div class="nav-group">${({ portfolio: L3("पोर्टफोलियो", "Portfolio"), audit: L3("लेखापरीक्षण", "Audit"), tools: L3("उपकरण", "Tools"), data: L3("डाटा", "Data") })[n.g] || ""}</div>` : "";
-        return head + `<button class="nav-item" data-nav="${n.id}"><span class="nav-ico">${n.icon}</span><span class="nav-label">${navLabel(n.id)}</span></button>`;
+        return head + `<button class="nav-item" data-nav="${esc(n.id)}"><span class="nav-ico">${n.icon}</span><span class="nav-label">${navLabel(n.id)}</span></button>`;
       }).join("")}
     </nav>
     <div class="side-foot">
@@ -1621,7 +1911,7 @@ function renderShell() {
       ${["dashboard", "deposits", "maturity", "reconcile", "reports", "settings"].map(id => {
         const n = NAV.find(x => x.id === id);
         const short = { reconcile: L3("मिलान", "Recon"), reports: t("reports") }[n.id] || navLabel(n.id);
-        return `<button class="tab" data-nav="${n.id}"><span class="tab-ico">${n.icon}</span><span>${short}</span></button>`;
+        return `<button class="tab" data-nav="${esc(n.id)}"><span class="tab-ico">${n.icon}</span><span>${short}</span></button>`;
       }).join("")}
     </nav>
   </div>
@@ -1646,11 +1936,12 @@ function updateBadges() {
   $$(".tab-badge").forEach(el => el.remove());
   if (!pend) return;
   const navBtn = $('.nav-item[data-nav="maturity"]');
-  if (navBtn) navBtn.insertAdjacentHTML("beforeend", `<i class="nav-badge">${toNeDigits(pend)}</i>`);
+  if (navBtn) navBtn.insertAdjacentHTML("beforeend", `<i class="nav-badge">${fmtNum(pend)}</i>`);
   const tabIco = $('.tab[data-nav="maturity"] .tab-ico');
-  if (tabIco) tabIco.insertAdjacentHTML("beforeend", `<i class="tab-badge">${toNeDigits(pend)}</i>`);
+  if (tabIco) tabIco.insertAdjacentHTML("beforeend", `<i class="tab-badge">${fmtNum(pend)}</i>`);
 }
 let sideHistoryOpen = false;
+let sidePendingBack = 0;
 function applySide(open) {
   const side = $("#side"), scrim = $("#scrim"), menu = $("#menuBtn");
   if (side) side.classList.toggle("open", !!open);
@@ -1667,15 +1958,17 @@ function setSide(open) {
   } else if (!open && sideHistoryOpen) {
     sideHistoryOpen = false;
     if (hist && typeof hist.back === "function") {
-      try { hist.back(); } catch (e) { /* history is unavailable */ }
+      sidePendingBack++;
+      try { hist.back(); } catch (e) { sidePendingBack = Math.max(0, sidePendingBack - 1); }
     }
   }
 }
 function closeSide() { setSide(false); }
 window.addEventListener("popstate", () => {
-  if (!sideHistoryOpen) return;
-  sideHistoryOpen = false;
-  applySide(false);
+  if (modalPendingBack > 0) { modalPendingBack--; return; }
+  if (sidePendingBack > 0) { sidePendingBack--; return; }
+  if (Modal.isOpen() && Modal._historyOpen) { Modal.close(false, true); return; }
+  if (sideHistoryOpen) { sideHistoryOpen = false; applySide(false); }
 });
 
 function go(view) {
@@ -1700,6 +1993,7 @@ function render() {
     certs: ["certs", () => L3("कुन निक्षेपको प्रमाणपत्र आयो", "which certificates you hold")],
     auditlog: ["auditlog", () => L3("परिवर्तनको विस्तृत अभिलेख", "every change, with before → after")],
     ladder: ["ladder", () => L3("परिपक्वता र पुनर्लगानी", "maturities & reinvestment")],
+    cashflow: ["cashflow", () => L3("आगामी ब्याज र परिपक्वता", "upcoming interest & maturities")],
     rates: ["rates", () => L3("बजार दर", "market rate quotes")],
     loans: ["loans", () => L3("निक्षेप धितोमा लिएको ऋण", "borrowing against deposits")],
     trash: ["trash", () => L3("मेटाइएका निक्षेप", "deleted deposits")],
@@ -1827,7 +2121,7 @@ function renderDashboard(view) {
     <section class="card">
       <div class="card-head"><h3>${t("upcoming")}</h3><button class="link" data-act="allDep">${t("deposits")} →</button></div>
       ${upcoming.length ? `<div class="upcoming">${upcoming.map(d => `
-        <div class="up-item" data-open="${d.id}">
+        <div class="up-item" data-open="${esc(d.id)}">
           <div class="up-date"><b>${toNeDigits(d._mat.d)}</b><span>${bsMonthName(d._mat.m, true)}</span><i>${toNeDigits(d._mat.y)}</i></div>
           <div class="up-main">
             <div class="up-name">${esc(d.holder)} <span class="muted">· ${esc(d.bank || "—")}</span></div>
@@ -1907,8 +2201,8 @@ function bindDashActions(view) {
 function depRow(d, selectable) {
   const m = d._math || {};
   const st = d._status;
-  return `<div class="dep-row ${selectable && S.sel.has(d.id) ? "sel" : ""}" data-id="${d.id}">
-    ${selectable ? `<label class="cbx"><input type="checkbox" data-sel="${d.id}" ${S.sel.has(d.id) ? "checked" : ""}><span></span></label>` : ""}
+  return `<div class="dep-row ${selectable && S.sel.has(d.id) ? "sel" : ""}" data-id="${esc(d.id)}">
+    ${selectable ? `<label class="cbx"><input type="checkbox" data-sel="${esc(d.id)}" ${S.sel.has(d.id) ? "checked" : ""}><span></span></label>` : ""}
     <div class="dep-avatar">${esc((d.holder || "?").trim().charAt(0).toUpperCase())}</div>
     <div class="dep-main">
       <div class="dep-title">${esc(d.holder)} ${alertBadge(d)}</div>
@@ -2078,7 +2372,7 @@ function openMoreMenu() {
       if (m === "xlsx") exportExcel(); if (m === "csv") exportCsv();
       if (m === "pdf") exportPdfList(); if (m === "backup") backupJson();
       if (m === "restore") restoreJson(); if (m === "bulk") openBulkEdit();
-      if (m === "smart") openSmartEntry(); if (m === "audit") showAudit();
+      if (m === "smart") openSmartEntry(); if (m === "audit") go("auditlog");
       if (m === "importOther") importBackupFlow(); if (m === "run") go("interestrun");
       if (m === "ics") exportIcs("both"); if (m === "enc") encryptedBackup();
       if (m === "neg") openNegotiation(); if (m === "bulkRenew") openBulkRenew();
@@ -2240,8 +2534,6 @@ function bsFieldHtml(id, key, label) {
     <small class="hint" id="${id}_hint">${o ? formatBs(o.y, o.m, o.d, "ne-long") + " · " + formatBs(o.y, o.m, o.d, "long") + " · " + formatAd(bsToAd(o.y, o.m, o.d)) + " AD" : ""}</small>
   </div>`;
 }
-/** Gregorian "today" as {y,m,d} (local calendar date) */
-function todayAdObj() { const n = new Date(); return { y: n.getFullYear(), m: n.getMonth() + 1, d: n.getDate() }; }
 /** display string for a BS date in the AD (Gregorian) calendar */
 function adInputOf(o) { const a = o && bsToAd(o.y, o.m, o.d); return a ? formatAd(a) : ""; }
 /** parse whatever is in the input right now → BS {y,m,d} or null */
@@ -2471,11 +2763,11 @@ function openDepositForm(existing) {
     const cur = parseFloat(toEnDigits(tdsEl.value));
     if (!isFinite(cur) || Math.abs(cur - prev) < 1e-9) tdsEl.value = fmtNumPlain(taxRateFor(type), 2);
     paintTds();
-    if (typeof pv === "function") pv();
+    if (typeof preview === "function") preview();
   };
   $("#fTypeInd", w).onchange = () => setType("individual");
   $("#fTypeOrg", w).onchange = () => setType("organization");
-  tdsEl.oninput = () => { paintTds(); if (typeof pv === "function") pv(); };
+  tdsEl.oninput = () => { paintTds(); if (typeof preview === "function") preview(); };
   paintTds();
 
   /* ---- certificate detail row ---- */
@@ -2483,22 +2775,31 @@ function openDepositForm(existing) {
   certSel.onchange = () => { certDetail.hidden = certSel.value !== "obtained"; };
   const fCertBsF = $("#fCertBs") ? wireBsField(w, "fCertBs") : null;
 
-  // certificate handling for a new or existing deposit
-  const draft = isEdit ? { ...existing } : { id: uid(), certificates: [] };
+  // Stage certificate additions/removals in memory until the deposit is saved
+  // so cancelling the form never leaves orphan blobs or deletes saved certs.
+  const draft = isEdit ? { ...existing, certificates: (existing.certificates || []).map(c => ({ ...c })) } : { id: uid(), certificates: [] };
+  const pendingAddAtts = new Map();
+  const pendingDelAtts = new Set();
   const drawCerts = () => {
     $("#certChips", w).innerHTML = (draft.certificates || []).length
-      ? draft.certificates.map(c => `<span class="cert-chip">📎 ${esc(c.name)} <button type="button" data-certrm="${c.id}">✕</button></span>`).join("")
+      ? draft.certificates.map(c => `<span class="cert-chip">📎 ${esc(c.name)} <button type="button" data-certrm="${esc(c.id)}">✕</button></span>`).join("")
       : `<span class="hint">${LANG === "ne" ? "कुनै छैन" : "none"}</span>`;
-    $$("[data-certrm]", w).forEach(b => b.onclick = async () => {
-      await Store.attachRemove(b.dataset.certrm);
-      draft.certificates = draft.certificates.filter(c => c.id !== b.dataset.certrm);
+    $$("[data-certrm]", w).forEach(b => b.onclick = () => {
+      const cid = b.dataset.certrm;
+      if (pendingAddAtts.has(cid)) pendingAddAtts.delete(cid);
+      else pendingDelAtts.add(cid);
+      draft.certificates = draft.certificates.filter(c => c.id !== cid);
       drawCerts();
     });
   };
   drawCerts();
   $("#certInput", w).onchange = e => {
     const file = e.target.files && e.target.files[0];
-    attachCertificateFile(file, draft, () => { drawCerts(); e.target.value = ""; });
+    attachCertificateFile(file, draft, (_certs, att) => {
+      if (att) pendingAddAtts.set(att.id, att);
+      drawCerts();
+      e.target.value = "";
+    }, { deferStore: true });
   };
   // maturity auto-follows start+duration until the user types a date by hand
   let matAuto = !isEdit, matSetting = false;
@@ -2566,6 +2867,7 @@ function openDepositForm(existing) {
     if (!isFinite(rateV) || rateV < 0 || rateV > 50) { toast(LANG === "ne" ? "दर ०–५०% बीच हुनुपर्छ" : "Rate must be between 0 and 50%", { type: "error" }); g("fRate").focus(); return; }
     const dep = safeNormalizeDep({
       ...(existing || {}),
+      id: existing ? existing.id : draft.id,
       holder, bank: g("fBank").value.trim(), branch: g("fBranch").value.trim(), fdNo: g("fFdNo").value.trim(),
       principal: P, rate: rateV,
       startDate: bsKey(s.y, s.m, s.d), maturityDate: bsKey(m.y, m.m, m.d),
@@ -2580,7 +2882,21 @@ function openDepositForm(existing) {
       certificates: draft.certificates || []
     }, "Invalid FD");
     if (!dep) return;
-    await saveDeposit(dep, isEdit);
+    const ops = [{ type: "deposits.put", value: dep }];
+    pendingAddAtts.forEach(att => ops.push({ type: "attachments.put", value: { ...att, depositId: dep.id } }));
+    pendingDelAtts.forEach(cid => ops.push({ type: "attachments.remove", id: cid }));
+    if (pendingAddAtts.size || pendingDelAtts.size) {
+      const before = isEdit ? S.deps.find(d => d.id === dep.id) : null;
+      const diff = depDiff(before, dep);
+      await Store.commit(ops);
+      const i = S.deps.findIndex(d => d.id === dep.id);
+      if (i >= 0) S.deps[i] = dep; else S.deps.unshift(dep);
+      logAudit(isEdit ? "edit" : "add", `${dep.holder} · ${fmtMoney(dep.principal, 0)}`, diff);
+      toast(isEdit ? t("updated") : t("saved"), { type: "success" });
+      render();
+    } else {
+      await saveDeposit(dep, isEdit);
+    }
     rememberLast(dep);
     Modal.close();
   };
@@ -2604,7 +2920,7 @@ function rememberLast(dep) {
     payout: dep.payout, compounding: dep.compounding, tdsRate: dep.tdsRate, holder: dep.holder,
     holderType: dep.holderType
   };
-  Store.kvSet("memory", S.memory);
+  Store.kvSet("memory", S.memory).catch(() => {});
 }
 
 /* ---------------- quick entry (numeric keypad, remembers last) ---------------- */
@@ -2929,7 +3245,7 @@ function openDepositView(id) {
     ${d.source && d.source.app ? `<p class="note-line">⤒ ${LANG === "ne" ? "आयातित" : "imported"} · ${esc(d.source.app)}${d.source.profile ? " · " + esc(d.source.profile) : ""}</p>` : ""}
     ${ledgerBlockHtml(d)}
     <div class="detail-actions">
-      <button class="btn primary sm" data-a="ledger">₹ ${L3("भुक्तानी खाता", "Payout ledger")}</button>
+      <button class="btn primary sm" data-a="ledger">₨ ${L3("भुक्तानी खाता", "Payout ledger")}</button>
       <button class="btn ghost sm" data-a="cashflow">📈 ${L3("नगद प्रवाह", "Cashflow")}</button>
       <button class="btn ghost sm" data-a="cert">📄 ${L3("प्रमाणपत्र", "Certificate")}</button>
       <button class="btn primary sm" data-a="edit">✎ ${t("edit")}</button>
@@ -3012,6 +3328,7 @@ function openRenew(d) {
     const s = startF.get(); const v = +g("rD").value || 12;
     if (!s || !P) return;
     const m = maturityFromDuration(s, v, g("rU").value);
+    if (!m) { $("#rPv", w).innerHTML = ""; return; }
     // the renewed FD starts on the date picked in this form, not the old one
     const math = depositMath({ principal: P, rate: r, startDate: bsKey(s.y, s.m, s.d), maturityDate: bsKey(m.y, m.m, m.d), payout: d.payout, compounding: d.compounding, holderType: d.holderType, tdsRate: d.tdsRate }, m);
     $("#rPv", w).innerHTML = `<div><span>${t("maturity")}</span><b>${formatBs(m.y, m.m, m.d, "ne")}</b></div>
@@ -3025,20 +3342,33 @@ function openRenew(d) {
     if (!s || P <= 0) { toast(t("amountRequired"), { type: "error" }); return; }
     const v = +g("rD").value || 12, u = g("rU").value;
     const m = maturityFromDuration(s, v, u);
-    // close the old one
-    const old = { ...S.deps.find(x => x.id === d.id), status: "closed" };
-    await Store.put(old);
-    const i = S.deps.findIndex(x => x.id === old.id); if (i >= 0) S.deps[i] = old;
+    if (!m) { toast(L3("परिपक्वता मिति मान्य दायराबाहिर छ", "Maturity date is outside the supported BS range"), { type: "error" }); return; }
+    const cur = S.deps.find(x => x.id === d.id);
+    if (!cur) { toast(L3("मूल निक्षेप भेटिएन", "Original deposit not found"), { type: "error" }); return; }
+    const rateIn = parseFloat(toEnDigits(g("rR").value));
     const nd = safeNormalizeDep({
       holder: d.holder, bank: d.bank, branch: d.branch, fdNo: d.fdNo,
-      principal: P, rate: parseFloat(g("rR").value) || d.rate,
+      principal: P, rate: isFinite(rateIn) ? rateIn : d.rate,
       startDate: bsKey(s.y, s.m, s.d), maturityDate: bsKey(m.y, m.m, m.d),
       durationValue: v, durationUnit: u, payout: d.payout, compounding: d.compounding,
-      tdsRate: d.tdsRate, renewOf: d.id, notes: `Renewed from ${d.startDate}`
+      tdsRate: d.tdsRate, holderType: d.holderType, renewalOfId: d.id, renewOf: d.id,
+      notes: `Renewed from ${d.startDate}`
     }, "Invalid renewal");
     if (!nd) return;
-    await saveDeposit(nd, false);
-    Modal.close();
+    const now = todayBs();
+    const old = {
+      ...cur, status: "closed", resolution: "renewed",
+      resolvedAt: new Date().toISOString(), resolvedBs: bsKey(now.y, now.m, now.d),
+      renewalToId: nd.id
+    };
+    await Store.commit([
+      { type: "deposits.put", value: old },
+      { type: "deposits.put", value: nd }
+    ]);
+    const i = S.deps.findIndex(x => x.id === old.id); if (i >= 0) S.deps[i] = old;
+    S.deps.unshift(nd);
+    logAudit("renew", `${d.holder} → ${fmtMoney(P, 0)} @ ${nd.rate}%`);
+    Modal.close(); render();
     toast("↻ " + t("renew") + " — " + t("saved"), { type: "success" });
   };
   pv();
@@ -3217,7 +3547,7 @@ function defaultFdInterestState() {
   const tb = todayBs();
   return {
     principal: 100000, rate: 10,
-    from: { y: tb.y - 1, m: tb.m, d: tb.d }, to: { ...tb },
+    from: addMonthsBs(tb, -12, tb.d) || { ...tb }, to: { ...tb },
     payout: "onMaturity", compounding: "simple", holderType: "individual"
   };
 }
@@ -3435,8 +3765,12 @@ async function saveCalcScenario(name, asNew) {
   }
   const now = new Date().toISOString();
   const existing = !asNew && S.calcHub.selectedScenarioId
-    ? S.calcScenarios.find(x => x.id === S.calcHub.selectedScenarioId)
+    ? S.calcScenarios.find(x => x.id === S.calcHub.selectedScenarioId && x.tool === tool)
     : null;
+  if (!existing && S.calcScenarios.length >= 100) {
+    toast(L3("बढीमा १०० परिदृश्य मात्र सुरक्षित गर्न सकिन्छ — पुरानो मेटाउनुहोस्।", "You can save up to 100 scenarios — delete an older one first."), { type: "error" });
+    return;
+  }
   const rec = {
     schema: 1, id: existing ? existing.id : ("calc_" + uid()),
     tool, name: cleanName, calendar: currentCalcCalendar(tool), input,
@@ -3458,7 +3792,7 @@ async function openSaveScenarioPrompt(asNew) {
     return;
   }
   const existing = !asNew && S.calcHub.selectedScenarioId
-    ? S.calcScenarios.find(x => x.id === S.calcHub.selectedScenarioId)
+    ? S.calcScenarios.find(x => x.id === S.calcHub.selectedScenarioId && x.tool === def.id)
     : null;
   const suggested = existing ? existing.name : defaultScenarioName(def.id, currentCalcCalendar(def.id));
   const name = await promptDialog({
@@ -3491,6 +3825,10 @@ async function renameCalcScenario(id) {
 async function duplicateCalcScenario(id) {
   const sc = S.calcScenarios.find(x => x.id === id);
   if (!sc) return;
+  if (S.calcScenarios.length >= 100) {
+    toast(L3("बढीमा १०० परिदृश्य मात्र सुरक्षित गर्न सकिन्छ — पुरानो मेटाउनुहोस्।", "You can save up to 100 scenarios — delete an older one first."), { type: "error" });
+    return;
+  }
   const now = new Date().toISOString();
   const copy = {
     ...sc, id: "calc_" + uid(),
@@ -3524,7 +3862,8 @@ function resetActiveCalculator() {
 }
 function renderCalculatorScenarioPanel(active) {
   const all = S.calcScenarios.slice().sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-  const rows = all.slice(0, 20);
+  const limit = S.calcHub.scenarioLimit || 20;
+  const rows = all.slice(0, limit);
   const ready = active.status === "ready";
   return `
   <div class="card scenario-card" id="calcScenarioPanel" aria-live="polite">
@@ -3547,14 +3886,15 @@ function renderCalculatorScenarioPanel(active) {
         </div>
       </div>`;
     }).join("")}</div>` : `<p class="muted pad">${L3("अहिले कुनै सुरक्षित परिदृश्य छैन।", "No saved scenarios yet.")}</p>`}
-    ${all.length > rows.length ? `<p class="hint pad">${L3("पछिल्ला २० मात्र देखाइएको छ।", "Showing the latest 20.")}</p>` : ""}
+    ${all.length > rows.length ? `<div class="pad"><button class="btn ghost sm" id="calcShowMore">${L3(`थप देखाउनुहोस् (${fmtNum(all.length - rows.length)} बाँकी)`, `Show more (${all.length - rows.length} left)`)}</button></div>` : ""}
   </div>`;
 }
 function wireCalculatorScenarioPanel(view, active) {
-  const save = $("#calcSave", view), saveAs = $("#calcSaveAs", view), reset = $("#calcReset", view);
+  const save = $("#calcSave", view), saveAs = $("#calcSaveAs", view), reset = $("#calcReset", view), more = $("#calcShowMore", view);
   if (save) save.onclick = () => openSaveScenarioPrompt(false);
   if (saveAs) saveAs.onclick = () => openSaveScenarioPrompt(true);
   if (reset) reset.onclick = resetActiveCalculator;
+  if (more) more.onclick = () => { S.calcHub.scenarioLimit = (S.calcHub.scenarioLimit || 20) + 20; render(); };
   $$("[data-scenario-action]", view).forEach(btn => {
     btn.onclick = async () => {
       const id = btn.dataset.scenarioId, action = btn.dataset.scenarioAction;
@@ -3571,11 +3911,15 @@ function renderCalculator(view) {
   hub.activeTool = active.id;
   view.innerHTML = `
     <div class="seg wide calc-tabs" role="tablist" aria-label="${esc(t("calculators"))}">
-      ${CALCULATOR_DEFS.map(d => `<button type="button" class="seg-btn ${d.id === active.id ? "on" : ""}" data-calctool="${d.id}" role="tab" aria-selected="${d.id === active.id}" aria-controls="calcTool"><span class="tab-ico">${d.icon}</span> ${esc(calculatorLabel(d))}</button>`).join("")}
+      ${CALCULATOR_DEFS.map(d => `<button type="button" class="seg-btn ${d.id === active.id ? "on" : ""}" data-calctool="${esc(d.id)}" role="tab" aria-selected="${d.id === active.id}" aria-controls="calcTool"><span class="tab-ico">${d.icon}</span> ${esc(calculatorLabel(d))}</button>`).join("")}
     </div>
     <div id="calcTool"></div>
     ${renderCalculatorScenarioPanel(active)}`;
-  $$("[data-calctool]", view).forEach(b => b.onclick = () => { hub.activeTool = b.dataset.calctool; render(); });
+  $$("[data-calctool]", view).forEach(b => b.onclick = () => {
+    if (hub.activeTool !== b.dataset.calctool) hub.selectedScenarioId = null;
+    hub.activeTool = b.dataset.calctool;
+    render();
+  });
   active.render($("#calcTool", view), active);
   wireCalculatorScenarioPanel(view, active);
 }
@@ -3785,9 +4129,15 @@ function renderSipCalculator(container, def) {
       out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(L3("मिति तालिका बनाउन सकिएन।", "Could not build the due-date schedule."))}</p></div>`;
       return;
     }
+    let maturityDate = dueDates[dueDates.length - 1];
+    if (input.timing === "begin") {
+      const sObj = parseCalendarDate(input.startDate, input.calendar);
+      const mObj = sObj ? addCalendarMonths(sObj, Math.round(input.periods * (12 / input.periodsPerYear)), input.calendar) : null;
+      if (mObj) maturityDate = input.calendar === "bs" ? bsKey(mObj.y, mObj.m, mObj.d) : adKey(mObj.y, mObj.m, mObj.d);
+    }
     let result;
     try {
-      result = FINANCE_CALC.recurringDepositSchedule({ ...input, dueDates });
+      result = FINANCE_CALC.recurringDepositSchedule({ ...input, dueDates, maturityDate });
     } catch (err) {
       out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(err.message)}</p></div>`;
       return;
@@ -3972,18 +4322,35 @@ function renderGoalCalculator(container, def) {
       return;
     }
     const yearLabels = buildGoalYearLabels(input.startDate, input.calendar, input.years);
-    let projection, solvedValue;
+    let solvedValue, projection;
     try {
-      projection = FINANCE_CALC.goalProjection({ ...input, yearLabels });
-      if (input.mode === "fv") solvedValue = FINANCE_CALC.solveFutureValue({ ...input, yearLabels });
-      else if (input.mode === "pv") solvedValue = FINANCE_CALC.solvePresentValue(input);
-      else if (input.mode === "cagr") solvedValue = FINANCE_CALC.solveCagr({ presentValue: input.presentValue, futureValue: input.targetValue, years: input.years });
-      else solvedValue = FINANCE_CALC.solveRequiredContribution(input);
+      if (input.mode === "fv") {
+        solvedValue = FINANCE_CALC.solveFutureValue({ ...input, yearLabels });
+        projection = FINANCE_CALC.goalProjection({ ...input, yearLabels });
+      } else if (input.mode === "pv") {
+        solvedValue = FINANCE_CALC.solvePresentValue(input);
+        projection = FINANCE_CALC.goalProjection({ ...input, presentValue: Math.max(0, solvedValue), yearLabels });
+      } else if (input.mode === "cagr") {
+        solvedValue = FINANCE_CALC.solveCagr({ presentValue: input.presentValue, futureValue: input.targetValue, years: input.years });
+        projection = FINANCE_CALC.goalProjection({ ...input, annualRate: Math.max(0, solvedValue), contribution: 0, rateConversion: "effective", yearLabels });
+      } else {
+        solvedValue = FINANCE_CALC.solveRequiredContribution(input);
+        projection = FINANCE_CALC.goalProjection({ ...input, contribution: Math.max(0, solvedValue), yearLabels });
+      }
     } catch (err) {
       out.innerHTML = `<div class="card warn-card"><p>⚠ ${esc(err.message)}</p></div>`;
       return;
     }
     renderGoalResult(out, input, projection, solvedValue, goalModeLabel(input.mode));
+  };
+  const syncGoalModeFields = () => {
+    const mode = g("goalMode").value;
+    const hintEl = g("goalModeHint");
+    if (hintEl) hintEl.textContent = goalModeHint(mode);
+    g("goalPv").disabled = mode === "pv";
+    g("goalTarget").disabled = mode === "fv";
+    g("goalRate").disabled = mode === "cagr";
+    g("goalPmt").disabled = mode === "pmt" || mode === "cagr";
   };
   const onCalendarChange = () => {
     const oldCal = S.calcHub.goal && S.calcHub.goal.calendar === "ad" ? "ad" : "bs";
@@ -3994,20 +4361,14 @@ function renderGoalCalculator(container, def) {
   ["goalPv", "goalTarget", "goalRate", "goalInflation", "goalYears", "goalPmt"].forEach(id => g(id).addEventListener("input", debounce(run, 250)));
   g("goalStart").addEventListener("input", debounce(run, 250));
   ["goalFreq", "goalConv", "goalTiming"].forEach(id => g(id).addEventListener("change", run));
-  g("goalMode").addEventListener("change", run);
+  g("goalMode").addEventListener("change", () => { syncGoalModeFields(); run(); });
   g("goalCal").addEventListener("change", onCalendarChange);
   g("goalGo").onclick = run;
   g("goalReset").onclick = () => { S.calcHub.goal = defaultGoalInput(); S.calcHub.selectedScenarioId = null; render(); };
+  syncGoalModeFields();
   run();
 }
 
-function renderPlannedCalculator(container, def) {
-  container.innerHTML = `
-  <div class="card calc-card planned-card">
-    <div class="card-head"><h3>${def.icon} ${esc(calculatorLabel(def))}</h3><span class="chip soft">${L3("चरण", "Phase")} ${def.phase}</span></div>
-    <p class="pad">${L3("यो क्याल्कुलेटर अर्को चरणमा थपिनेछ। अहिले मुद्दती ब्याज र कर्जा / ईएमआई क्याल्कुलेटर प्रयोग गर्नुहोस्।", "This calculator is planned for a later phase. Use the FD interest and Loan / EMI calculators for now.")}</p>
-  </div>`;
-}
 function emiDateHint(d) {
   if (d.calendar === "bs") return L3("वि.सं. २०००–२१९९ · 2082-01-01", "BS 2000–2199 · 2082-01-01");
   return L3("ए.डी. १९००–२२०० · 2026-01-31", "AD 1900–2200 · 2026-01-31");
@@ -4276,22 +4637,12 @@ function renderFdInterestCalculator(container, def) {
     const fullMonths = Math.floor(mDiff);
     const BASIS = 365;                        // same basis as the rest of the app
 
-    // month-by-month walk
-    const rows = [];
-    let cursor = { ...f }, acc = 0, running = P;
+    // month-by-month walk using addMonthsBs(f, step, f.d) and accrueBetween so
+    // the rows never collapse into one jump and match depositMath compounding.
+    const sched = computeFdInterestSchedule(P, r, f, tt, mode);
+    const rows = sched.rows;
+    const total = sched.total;
     const n = mode === "simple" ? 1 : mode === "monthly" ? 12 : mode === "quarterly" ? 4 : mode === "halfYearly" ? 2 : 1;
-    while (diffDaysBs(cursor, tt) > 0) {
-      let next = addMonthsBs(cursor, 1);
-      if (diffDaysBs(next, tt) > 0) next = { ...tt };
-      const segDays = diffDaysBs(cursor, next);
-      const base = mode === "simple" ? P : running;
-      const segInt = base * (r / 100) * (segDays / BASIS);
-      acc += segInt;
-      if (mode !== "simple") running += segInt;
-      rows.push({ from: cursor, to: next, days: segDays, base, int: segInt, cum: acc });
-      cursor = next;
-    }
-    const total = acc;
     // TDS follows Settings — individual 6% / organisation 15% (editable), and a
     // single FD can override it, exactly like the entry form
     const tdsRate = taxRateFor(S.calc && S.calc.holderType);
@@ -4417,7 +4768,7 @@ function renderCalendar(view) {
     <div class="card">
       <div class="card-head"><h3>${t("upcoming")}</h3><span class="chip soft">${BS_MONTHS_NE[m - 1]} ${toNeDigits(y)}</span></div>
       ${Object.keys(matMap).length ? Object.keys(matMap).sort((a, b) => a - b).map(d => `
-        <div class="cal-ev" data-open="${matMap[d][0].id}">
+        <div class="cal-ev" data-open="${esc(matMap[d][0].id)}">
           <div class="ce-date">${toNeDigits(d)}</div>
           <div class="ce-main">${matMap[d].map(x => `<div><b>${esc(x.holder)}</b> <span class="muted">· ${esc(x.bank || "")} · ${fmtMoney(x.principal, 0)}</span></div>`).join("")}</div>
         </div>`).join("") : `<p class="muted pad">${t("noResults")}</p>`}
@@ -4458,7 +4809,7 @@ function showDay(y, m, d, evs) {
   Modal.open(`
     <div class="day-sheet">
       <div class="day-hero"><div class="dh-num">${toNeDigits(d)}</div><div><b>${BS_MONTHS_NE[m - 1]} ${toNeDigits(y)}</b><p>${WEEK_NE[wd]} · ${formatAd(ad, "long")} AD</p></div></div>
-      ${evs.length ? evs.map(x => `<div class="day-ev" data-open="${x.id}"><b>${esc(x.holder)}</b><span>${esc(x.bank || "")} · ${fmtMoney(x.principal, 0)} → ${fmtMoney(x._math ? x._math.maturityAmount : 0, 0)}</span></div>`).join("")
+      ${evs.length ? evs.map(x => `<div class="day-ev" data-open="${esc(x.id)}"><b>${esc(x.holder)}</b><span>${esc(x.bank || "")} · ${fmtMoney(x.principal, 0)} → ${fmtMoney(x._math ? x._math.maturityAmount : 0, 0)}</span></div>`).join("")
       : `<p class="muted pad center">${LANG === "ne" ? "यस दिन कुनै परिपक्वता छैन" : "No maturities on this day"}</p>`}
       <div class="sticky-actions"><button class="btn ghost" data-add>+ ${t("addFD")}</button><button class="btn primary" data-close>${t("close")}</button></div>
     </div>`, {
@@ -4561,7 +4912,7 @@ function renderReports(view) {
     <div class="card-head"><h3>${t("deposits")}</h3><span class="muted sm">${fmtNum(list.length)} ${t("entries")}</span></div>
     <div class="table-wrap"><table class="table">
       <thead><tr><th>${t("holder")}</th><th>${t("institution")}</th><th class="r">${t("principal")}</th><th class="r">${t("rate")}</th><th>${t("maturity")}</th><th class="r">${t("interest")}</th><th class="r">${t("maturityAmount")}</th></tr></thead>
-      <tbody>${list.map(d => `<tr data-open="${d.id}"><td><b>${esc(d.holder)}</b><small class="muted"> ${d.fdNo ? "#" + esc(d.fdNo) : ""}</small></td><td>${esc(d.bank || "—")}</td><td class="r">${fmtMoney(d.principal, 0)}</td><td class="r">${fmtNum(d.rate, 2)}%</td><td>${d._mat ? formatBs(d._mat.y, d._mat.m, d._mat.d, "short") : "—"}</td><td class="r green">${fmtMoney(d._math ? d._math.accrued : 0, 0)}</td><td class="r b">${fmtMoney(d._math ? d._math.maturityAmount : 0, 0)}</td></tr>`).join("")}</tbody>
+      <tbody>${list.map(d => `<tr data-open="${esc(d.id)}"><td><b>${esc(d.holder)}</b><small class="muted"> ${d.fdNo ? "#" + esc(d.fdNo) : ""}</small></td><td>${esc(d.bank || "—")}</td><td class="r">${fmtMoney(d.principal, 0)}</td><td class="r">${fmtNum(d.rate, 2)}%</td><td>${d._mat ? formatBs(d._mat.y, d._mat.m, d._mat.d, "short") : "—"}</td><td class="r green">${fmtMoney(d._math ? d._math.accrued : 0, 0)}</td><td class="r b">${fmtMoney(d._math ? d._math.maturityAmount : 0, 0)}</td></tr>`).join("")}</tbody>
     </table></div>
   </section>`;
 
@@ -4597,7 +4948,37 @@ function initIr() {
   if (!IR.to) IR.to = { ...t };
 }
 function fyStartYear(o) { return o.m >= FY_START_MONTH ? o.y : o.y - 1; }
-function fyLabel(y) { return y + "/" + String((y + 1) % 100).padStart(2, "0"); }
+function fyLabel(y) {
+  const n = Number(y);
+  if (!Number.isInteger(n)) return "";
+  return n + "/" + String(((n + 1) % 100 + 100) % 100).padStart(2, "0");
+}
+/** Month-by-month BS interest schedule matching depositMath / accrueBetween. */
+function computeFdInterestSchedule(principal, rate, from, to, compounding) {
+  const rows = [];
+  if (!from || !to || diffDaysBs(from, to) <= 0) return { rows, total: 0 };
+  const mode = compounding || "simple";
+  const tmp = {
+    principal, rate,
+    startDate: bsKey(from.y, from.m, from.d),
+    maturityDate: bsKey(to.y, to.m, to.d),
+    payout: "onMaturity", compounding: mode, tdsRate: 0
+  };
+  let cursor = { ...from }, acc = 0, step = 1;
+  while (diffDaysBs(cursor, to) > 0 && step <= 2400) {
+    let next = addMonthsBs(from, step, from.d);
+    if (!next || diffDaysBs(next, to) < 0) next = { ...to };
+    if (diffDaysBs(cursor, next) <= 0) { step++; continue; }
+    const segDays = diffDaysBs(cursor, next);
+    const base = mode === "simple" ? principal : principal + acc;
+    const segInt = accrueBetween(tmp, cursor, next).gross;
+    acc += segInt;
+    rows.push({ from: { ...cursor }, to: { ...next }, days: segDays, base, int: segInt, cum: acc });
+    cursor = next;
+    step++;
+  }
+  return { rows, total: acc };
+}
 
 /* ---------------------------------------------------------------
    Nepali fiscal calendar (BS)
@@ -4746,14 +5127,16 @@ function runInterestFor(dep, from, to, opts) {
   const days = Math.round((ovEnd - ovStart) / 86400000);
   const P = dep.principal, r = dep.rate / 100;
   const cumulative = dep.payout === "onMaturity" || dep.payout === "atEnd" || dep.payout === "cumulative";
-  let base = P;
+  let gross;
   if (opts.compound && cumulative && dep.compounding !== "simple") {
-    // balance at period start = principal + interest accrued up to that day
+    // exact compound delta over [ovStart, ovEnd) so splits add up cleanly
     const before = Math.max(0, Math.round((ovStart - dStart.getTime()) / 86400000));
+    const after = Math.max(before, Math.round((ovEnd - dStart.getTime()) / 86400000));
     const n = dep.compounding === "monthly" ? 12 : dep.compounding === "quarterly" ? 4 : dep.compounding === "halfYearly" ? 2 : 1;
-    base = P * Math.pow(1 + r / n, (n * before) / opts.basis);
+    gross = P * (Math.pow(1 + r / n, (n * after) / opts.basis) - Math.pow(1 + r / n, (n * before) / opts.basis));
+  } else {
+    gross = P * r * (days / opts.basis);
   }
-  const gross = base * r * (days / opts.basis);
   const tdsRate = effectiveTdsRate(dep);
   const tds = (gross * tdsRate) / 100;
   const totalDays = Math.round((dEnd - dStart) / 86400000);
@@ -5017,7 +5400,7 @@ function depositTable(run) {
   if (!run.rows.length) return `<p class="muted pad">${t("noResults")}</p>`;
   const L = (ne, en) => (LANG === "ne" ? ne : en);
   return `<div class="ir-mlist">${run.rows.map((r, i) => `
-    <div class="ir-mrow ${r.days === 0 ? "row-dim" : ""}" data-open="${r.dep.id}">
+    <div class="ir-mrow ${r.days === 0 ? "row-dim" : ""}" data-open="${esc(r.dep.id)}">
       <div class="ir-mno">${fmtNum(i + 1)}</div>
       <div class="ir-mmain">
         <b>${esc(r.dep.holder)}</b>
@@ -5042,7 +5425,7 @@ function depositTable(run) {
       <th class="r">${t("daysHeld")}</th><th class="r">${t("interest")}</th>
       <th class="r">TDS</th><th class="r">${LANG === "ne" ? "खुद" : "Net"}</th>
     </tr></thead>
-    <tbody>${run.rows.map((r, i) => `<tr data-open="${r.dep.id}" class="${r.days === 0 ? "row-dim" : ""}">
+    <tbody>${run.rows.map((r, i) => `<tr data-open="${esc(r.dep.id)}" class="${r.days === 0 ? "row-dim" : ""}">
       <td>${fmtNum(i + 1)}</td>
       <td><b>${esc(r.dep.holder)}</b>${r.dep.source && r.dep.source.profile ? `<small class="muted"> · ${esc(r.dep.source.profile)}</small>` : ""}</td>
       <td>${esc(r.dep.bank || "—")}${r.partial && r.days ? `<small class="muted"> · ${LANG === "ne" ? "आंशिक" : "partial"}</small>` : ""}</td>
@@ -5175,26 +5558,37 @@ async function saveRun(run) {
       gross: r.gross, tds: r.tds, net: r.net
     }))
   };
-  const list = await Store.kvGet("interestRuns", []);
+  const list = (await Store.kvGet("interestRuns", []).catch(() => [])).slice();
   list.unshift(snap);
-  await Store.kvSet("interestRuns", list.slice(0, 40));
+  const nextRuns = list.slice(0, 40);
+  await Store.kvSet("interestRuns", nextRuns);
+  S.interestRuns = nextRuns;
   logAudit("interest_run", `${snap.period.labelEn} · ${fmtMoney(snap.totals.gross, 2)}`);
   toast("✓ " + (LANG === "ne" ? "ब्याज रन सुरक्षित भयो" : "Interest run saved"), { type: "success" });
   irRenderArchive();
 }
+function normalizeSavedRun(r) {
+  if (!r || typeof r !== "object" || !r.id) return null;
+  const period = r.period && typeof r.period === "object" ? r.period : {};
+  const totals = r.totals && typeof r.totals === "object" ? r.totals : {};
+  const rows = Array.isArray(r.rows) ? r.rows.filter(x => x && typeof x === "object") : [];
+  return { ...r, period, totals, rows };
+}
 async function irRenderArchive() {
   const host = $("#irArchive");
   if (!host) return;
-  const list = await Store.kvGet("interestRuns", []);
+  const raw = await Store.kvGet("interestRuns", []).catch(() => []);
+  const list = Array.isArray(raw) ? raw.map(normalizeSavedRun).filter(Boolean) : [];
+  S.interestRuns = list;
   if (!list.length) { host.innerHTML = `<p class="muted pad">${LANG === "ne" ? "अझै कुनै रन सुरक्षित छैन।" : "No saved runs yet."}</p>`; return; }
-  host.innerHTML = list.map(r => `<div class="run-row" data-run="${r.id}">
+  host.innerHTML = list.map(r => `<div class="run-row" data-run="${esc(r.id)}">
     <div class="run-ico">∑</div>
     <div class="run-main">
-      <b>${esc(LANG === "ne" ? r.period.label : r.period.labelEn)}</b>
-      <small>${bsKeyToShort(r.period.from)} → ${bsKeyToShort(r.period.to)} · ${fmtNum(r.totals.fds)} FD · actual/${r.basis}${r.compound ? " · compound" : ""}</small>
+      <b>${esc(LANG === "ne" ? (r.period.label || r.period.labelEn || "") : (r.period.labelEn || r.period.label || ""))}</b>
+      <small>${esc(bsKeyToShort(r.period.from))} → ${esc(bsKeyToShort(r.period.to))} · ${fmtNum(r.totals.fds || 0)} FD · actual/${esc(String(r.basis || 365))}${r.compound ? " · compound" : ""}</small>
     </div>
-    <div class="run-val"><b>${fmtMoney(r.totals.gross, 0)}</b><small>${LANG === "ne" ? "खुद" : "net"} ${fmtMoneyShort(r.totals.net)}</small></div>
-    <button class="icon-btn run-del" data-rundel="${r.id}" title="${t("delete")}">✕</button>
+    <div class="run-val"><b>${fmtMoney(r.totals.gross || 0, 0)}</b><small>${LANG === "ne" ? "खुद" : "net"} ${fmtMoneyShort(r.totals.net || 0)}</small></div>
+    <button class="icon-btn run-del" data-rundel="${esc(r.id)}" title="${t("delete")}">✕</button>
   </div>`).join("");
   host.querySelectorAll("[data-run]").forEach(el => el.onclick = e => {
     if (e.target.closest("[data-rundel]")) return;
@@ -5206,25 +5600,29 @@ async function irRenderArchive() {
     if (!ok) return;
     const next = list.filter(x => x.id !== b.dataset.rundel);
     await Store.kvSet("interestRuns", next);
+    S.interestRuns = next;
     irRenderArchive();
   });
 }
 function runById(id, list) { return (list || []).find(r => r.id === id); }
-function bsKeyToShort(k) { const o = parseBsKey(k); return o ? formatBs(o.y, o.m, o.d, "short") : k; }
+function bsKeyToShort(k) { const o = parseBsKey(k); return o ? formatBs(o.y, o.m, o.d, "short") : String(k == null ? "" : k); }
 
-function openRun(r) {
+function openRun(raw) {
+  const r = normalizeSavedRun(raw);
   if (!r) return;
+  const basis = esc(String(r.basis || 365));
+  const fromS = esc(bsKeyToShort(r.period.from)), toS = esc(bsKeyToShort(r.period.to));
   Modal.open(`
     <div class="run-detail">
-      <div class="ir-period"><span class="ir-period-ico">∑</span><div><b>${esc(LANG === "ne" ? r.period.label : r.period.labelEn)}</b>
-        <small>${bsKeyToShort(r.period.from)} → ${bsKeyToShort(r.period.to)} · actual/${r.basis}</small></div></div>
+      <div class="ir-period"><span class="ir-period-ico">∑</span><div><b>${esc(LANG === "ne" ? (r.period.label || r.period.labelEn || "") : (r.period.labelEn || r.period.label || ""))}</b>
+        <small>${fromS} → ${toS} · actual/${basis}</small></div></div>
       <div class="detail-hero">
-        <div><span>${t("interest")}</span><b class="green">${fmtMoney(r.totals.gross, 0)}</b></div>
-        <div><span>TDS</span><b class="rose">${fmtMoney(r.totals.tds, 0)}</b></div>
-        <div><span>${LANG === "ne" ? "खुद" : "Net"}</span><b>${fmtMoney(r.totals.net, 0)}</b></div>
+        <div><span>${t("interest")}</span><b class="green">${fmtMoney(r.totals.gross || 0, 0)}</b></div>
+        <div><span>TDS</span><b class="rose">${fmtMoney(r.totals.tds || 0, 0)}</b></div>
+        <div><span>${LANG === "ne" ? "खुद" : "Net"}</span><b>${fmtMoney(r.totals.net || 0, 0)}</b></div>
       </div>
       <div class="table-wrap"><table class="table tight"><thead><tr><th>${t("holder")}</th><th>${t("institution")}</th><th class="r">${t("principal")}</th><th class="r">${LANG === "ne" ? "दिन" : "Days"}</th><th class="r">${t("interest")}</th></tr></thead>
-        <tbody>${r.rows.map(x => `<tr><td>${esc(x.holder)}</td><td>${esc(x.bank || "—")}</td><td class="r">${fmtMoney(x.principal, 0)}</td><td class="r">${fmtNum(x.days)}</td><td class="r b">${fmtMoney(x.gross, 0)}</td></tr>`).join("")}</tbody></table></div>
+        <tbody>${r.rows.map(x => `<tr><td>${esc(x.holder || "")}</td><td>${esc(x.bank || "—")}</td><td class="r">${fmtMoney(x.principal || 0, 0)}</td><td class="r">${fmtNum(x.days || 0)}</td><td class="r b">${fmtMoney(x.gross || 0, 0)}</td></tr>`).join("")}</tbody></table></div>
       <div class="sticky-actions">
         <button class="btn ghost" id="runCsv">⤓ CSV</button>
         <button class="btn primary" id="runPrint">⎙ ${t("print")}</button>
@@ -5233,16 +5631,16 @@ function openRun(r) {
     onMount(w) {
       $("#runCsv", w).onclick = () => {
         const header = ["Holder", "Bank", "FD No", "Principal", "Rate", "Days", "Interest", "TDS", "Net"];
-        const rows = r.rows.map(x => [x.holder, x.bank, x.fdNo, x.principal, x.rate, x.days, x.gross.toFixed(2), x.tds.toFixed(2), x.net.toFixed(2)]);
-        downloadCsvText(toCSV([header, ...rows]), `fd-run-${r.period.from}.csv`);
+        const rows = r.rows.map(x => [x.holder, x.bank, x.fdNo, x.principal, x.rate, x.days, (+x.gross || 0).toFixed(2), (+x.tds || 0).toFixed(2), (+x.net || 0).toFixed(2)]);
+        downloadCsvText(toCSV([header, ...rows]), `fd-run-${r.period.from || "saved"}.csv`);
       };
       $("#runPrint", w).onclick = () => {
-        printHtml("Interest Run", `<h1>Interest Run — ${esc(r.period.labelEn)}</h1>
-          <p class="sub">${bsKeyToShort(r.period.from)} → ${bsKeyToShort(r.period.to)} · actual/${r.basis}</p>
-          <div class="psum"><div><span>FDs</span><b>${r.totals.fds}</b></div><div><span>Interest</span><b>${fmtNum(r.totals.gross, 2)}</b></div>
-          <div><span>TDS</span><b>${fmtNum(r.totals.tds, 2)}</b></div><div><span>Net</span><b>${fmtNum(r.totals.net, 2)}</b></div></div>
+        printHtml("Interest Run", `<h1>Interest Run — ${esc(r.period.labelEn || r.period.label || "")}</h1>
+          <p class="sub">${fromS} → ${toS} · actual/${basis}</p>
+          <div class="psum"><div><span>FDs</span><b>${fmtNum(r.totals.fds || 0)}</b></div><div><span>Interest</span><b>${fmtNum(r.totals.gross || 0, 2)}</b></div>
+          <div><span>TDS</span><b>${fmtNum(r.totals.tds || 0, 2)}</b></div><div><span>Net</span><b>${fmtNum(r.totals.net || 0, 2)}</b></div></div>
           <table class="pt"><thead><tr><th>Holder</th><th>Bank</th><th class="r">Principal</th><th class="r">Days</th><th class="r">Interest</th><th class="r">TDS</th><th class="r">Net</th></tr></thead>
-          <tbody>${r.rows.map(x => `<tr><td>${esc(x.holder)}</td><td>${esc(x.bank || "")}</td><td class="r">${fmtNum(x.principal, 2)}</td><td class="r">${x.days}</td><td class="r">${fmtNum(x.gross, 2)}</td><td class="r">${fmtNum(x.tds, 2)}</td><td class="r">${fmtNum(x.net, 2)}</td></tr>`).join("")}</tbody></table>`, { wide: true });
+          <tbody>${r.rows.map(x => `<tr><td>${esc(x.holder || "")}</td><td>${esc(x.bank || "")}</td><td class="r">${fmtNum(x.principal || 0, 2)}</td><td class="r">${fmtNum(x.days || 0)}</td><td class="r">${fmtNum(x.gross || 0, 2)}</td><td class="r">${fmtNum(x.tds || 0, 2)}</td><td class="r">${fmtNum(x.net || 0, 2)}</td></tr>`).join("")}</tbody></table>`, { wide: true });
       };
     } });
 }
@@ -5413,23 +5811,23 @@ function runAnalysis(ref) {
   }
 
   /* ---------- 5. TDS / tax planning ---------- */
-  const fiscalEnd = { y: (today.m >= 4 ? today.y + 1 : today.y), m: 3, d: bsMonthDays(today.m >= 4 ? today.y + 1 : today.y, 3) };
-  const fyInterestPaid = live.reduce((a, d) => {
-    const s = d._start, m = d._mat;
-    if (!s || !m) return a;
-    const fyS = { y: fyStartYear(today), m: 4, d: 1 }, fyE = fiscalEnd;
-    const oS = bsKey(Math.max(s.y, fyS.y), s.m, s.d), oE = bsKey(m.y, m.m, m.d);
-    if (diffDaysBs(fyS, m) <= 0) return a;
-    const from = diffDaysBs(fyS, s) > 0 ? s : fyS;
-    const days = Math.max(0, diffDaysBs(from, m));
-    return a + d.principal * (d.rate / 100) * (days / 365);
-  }, 0);
-  const tdsEst = fyInterestPaid * taxRateFor("individual") / 100;
+  const fyStartY = fyStartYear(today);
+  const fyS = { y: fyStartY, m: 4, d: 1 };
+  const fyNext = { y: fyStartY + 1, m: 4, d: 1 };
+  const fyAccrual = live.reduce((a, d) => {
+    const r = accrueBetween(d, fyS, fyNext);
+    a.gross += r.gross;
+    a.tds += r.tds;
+    return a;
+  }, { gross: 0, tds: 0 });
+  const fyInterestPaid = fyAccrual.gross;
+  const tdsEst = fyAccrual.tds;
   if (fyInterestPaid > 0) {
-    push(1, LANG2("आ.व. " + toNeDigits(fyLabel(fyStartYear(today))) + " कर अनुमान", "FY " + fyLabel(fyStartYear(today)) + " tax outlook"),
+    const effPct = fyInterestPaid > 0 ? (tdsEst / fyInterestPaid) * 100 : taxRateFor("individual");
+    push(1, LANG2("आ.व. " + toNeDigits(fyLabel(fyStartY)) + " कर अनुमान", "FY " + fyLabel(fyStartY) + " tax outlook"),
       LANG2(
-        `यो आर्थिक वर्षमा अनुमानित ब्याज आय रु ${fmtNum(fyInterestPaid, 0)}; ${toNeDigits(fmtNum(taxRateFor("individual"), 0))}% टीडीएस करिब रु ${fmtNum(tdsEst, 0)}। पाँच लाखभन्दा बढी ब्याज आय भए वार्षिक विवरणमा समावेश गर्नुहोस्।`,
-        `Estimated interest income this fiscal year is Rs ${fmtNum(fyInterestPaid, 0)}; ${fmtNum(taxRateFor("individual"), 0)}% TDS is about Rs ${fmtNum(tdsEst, 0)}. Declare it if total interest income exceeds Rs 5,00,000.`));
+        `यो आर्थिक वर्षमा अनुमानित ब्याज आय रु ${fmtNum(fyInterestPaid, 0)}; अनुमानित टीडीएस (${fmtPct(effPct, 2)}%) करिब रु ${fmtNum(tdsEst, 0)}। पाँच लाखभन्दा बढी ब्याज आय भए वार्षिक विवरणमा समावेश गर्नुहोस्।`,
+        `Estimated interest income this fiscal year is Rs ${fmtNum(fyInterestPaid, 0)}; estimated TDS (${fmtPct(effPct, 2)}%) is about Rs ${fmtNum(tdsEst, 0)}. Declare it if total interest income exceeds Rs 5,00,000.`));
   }
 
   /* ---------- 6. renewal behaviour ---------- */
@@ -5479,7 +5877,7 @@ function runAnalysis(ref) {
   }
 
   /* ---------- 8. pending / snoozed ---------- */
-  const snoozed = live.filter(d => d.reminderSnoozedBs && diffDaysBs(today, parseBsKey(d.reminderSnoozedBs)) < 0);
+  const snoozed = live.filter(d => d.reminderSnoozedBs && parseBsKey(d.reminderSnoozedBs) && diffDaysBs(today, parseBsKey(d.reminderSnoozedBs)) > 0);
   if (snoozed.length) {
     push(1, LANG2("सम्झना स्थगित", "Reminders snoozed"),
       LANG2(`${toNeDigits(snoozed.length)} निक्षेपको सम्झना स्थगित छ — बिर्सनु अघि फेरि हेर्नुहोस्।`,
@@ -5561,7 +5959,7 @@ function renderInsights(host, opts) {
             stroke-dasharray="${(2 * Math.PI * 18).toFixed(1)}" stroke-dashoffset="${(2 * Math.PI * 18 * (1 - a.score.total / 100)).toFixed(1)}"
             transform="rotate(-90 22 22)"/>
         </svg>
-        <div><b>${toNeDigits(a.score.total)}</b><small>${LANG2("स्वास्थ्य", "health")}</small></div>
+        <div><b>${fmtNum(a.score.total)}</b><small>${LANG2("स्वास्थ्य", "health")}</small></div>
       </div>
       <div class="ai-summary">
         <b>${LANG2("स्मार्ट विश्लेषण", "Smart analysis")}</b>
@@ -5571,7 +5969,7 @@ function renderInsights(host, opts) {
     </div>
     ${!compact ? `<div class="ai-parts">${a.score.parts.map(p => `
       <div class="ai-part">
-        <div class="ai-part-top"><span>${esc(p.key)}</span><b>${toNeDigits(Math.round(p.value))}</b></div>
+        <div class="ai-part-top"><span>${esc(p.key)}</span><b>${fmtNum(Math.round(p.value))}</b></div>
         <div class="pbar ${p.value >= 70 ? "ok" : p.value >= 40 ? "mid" : "low"}"><span style="width:${p.value}%"></span></div>
       </div>`).join("")}</div>` : ""}
     <div class="ai-list">
@@ -5769,7 +6167,7 @@ function renderMaturity(view) {
       <span class="chip soft">${fmtNum(reg.filter(d => d.resolution).length)} ${L("अभिलेख", "records")}</span></div>
     <div class="timeline">
       ${reg.filter(d => d.resolution).sort((a, b) => (b.resolvedAt || "").localeCompare(a.resolvedAt || "")).slice(0, 20).map(d => `
-        <div class="tl-row" data-open="${d.id}">
+        <div class="tl-row" data-open="${esc(d.id)}">
           <span class="tl-dot ${d.resolution === "renewed" ? "green" : "amber"}"></span>
           <div class="tl-main">
             <b>${esc(d.holder)} · ${esc(d.bank || "—")}</b>
@@ -5807,7 +6205,7 @@ function matRow(d) {
       ? `<span class="chip active"><i></i>${L("नवीकरण", "Renewed")}</span>`
       : `<span class="chip matured"><i></i>${L("भुक्तानी", "Settled")}</span>`;
   const late = d._pending ? Math.abs(daysToMaturity(d)) : null;
-  return `<div class="mat-row ${d._pending ? "is-pending" : ""}" data-open="${d.id}">
+  return `<div class="mat-row ${d._pending ? "is-pending" : ""}" data-open="${esc(d.id)}">
     <div class="mat-date">
       <b>${toNeDigits(d._mat.d)}</b>
       <span>${bsMonthName(d._mat.m, true)}</span>
@@ -5822,7 +6220,7 @@ function matRow(d) {
     <div class="mat-right">
       <div class="mat-amt">${fmtMoney(d._math ? d._math.maturityAmount : d.principal, 0)}</div>
       ${d._pending ? `<div class="mat-late">${toNeDigits(late)} ${L("दिन अघि", "days ago")}</div>
-        <button class="btn primary sm" data-resolve="${d.id}">${L("निर्णय", "Resolve")}</button>` : `<div class="mat-late muted">${d.renewalToId ? L("नयाँ निक्षेपमा", "into new FD") : L("बन्द भयो", "closed")}</div>`}
+        <button class="btn primary sm" data-resolve="${esc(d.id)}">${L("निर्णय", "Resolve")}</button>` : `<div class="mat-late muted">${d.renewalToId ? L("नयाँ निक्षेपमा", "into new FD") : L("बन्द भयो", "closed")}</div>`}
     </div>
   </div>`;
 }
@@ -5938,10 +6336,11 @@ function openResolve(dep) {
 
   g("rvSnooze").onclick = async () => {
     const until = addDaysBs(tb, 15);
-    d.reminderSnoozedBs = bsKey(until.y, until.m, until.d);
-    await Store.put(d);
-    const i = S.deps.findIndex(x => x.id === d.id); if (i >= 0) S.deps[i] = d;
-    logAudit("snooze", `${d.holder} until ${d.reminderSnoozedBs}`);
+    const cur = S.deps.find(x => x.id === d.id) || d;
+    const updated = { ...cur, reminderSnoozedBs: bsKey(until.y, until.m, until.d) };
+    await Store.put(updated);
+    const i = S.deps.findIndex(x => x.id === d.id); if (i >= 0) S.deps[i] = updated;
+    logAudit("snooze", `${updated.holder} until ${updated.reminderSnoozedBs}`);
     Modal.close(); render();
     toast(L("सम्झना सारियो", "Reminder snoozed") + " → " + formatBs(until.y, until.m, until.d, "ne"), { type: "info" });
   };
@@ -5954,20 +6353,26 @@ function openResolve(dep) {
       if (!s || P <= 0) { toast(t("amountRequired"), { type: "error" }); return; }
       const v = +g("rvDur").value || 12, u = g("rvUnit").value;
       const mat = maturityFromDuration(s, v, u);
+      if (!mat) { toast(L("परिपक्वता मिति मान्य दायराबाहिर छ", "Maturity date is outside the supported BS range"), { type: "error" }); return; }
+      const cur = S.deps.find(x => x.id === d.id);
+      if (!cur) { toast(L("मूल निक्षेप भेटिएन", "Original deposit not found"), { type: "error" }); return; }
+      const rateIn = parseFloat(toEnDigits(g("rvR").value));
       const nd = safeNormalizeDep({
         holder: d.holder, bank: d.bank, branch: d.branch, fdNo: "",
-        principal: P, rate: parseFloat(g("rvR").value) || d.rate,
+        principal: P, rate: isFinite(rateIn) ? rateIn : d.rate,
         startDate: bsKey(s.y, s.m, s.d), maturityDate: bsKey(mat.y, mat.m, mat.d),
         durationValue: v, durationUnit: u, payout: d.payout, compounding: d.compounding,
         tdsRate: effectiveTdsRate(d), holderType: d.holderType, notes: g("rvNote").value.trim() || `Renewed from ${bsKey(d._mat.y, d._mat.m, d._mat.d)}`,
         renewalOfId: d.id, status: "active"
       }, "Invalid renewal");
       if (!nd) return;
-      await Store.put(nd);
-      S.deps.unshift(nd);
-      const old = { ...S.deps.find(x => x.id === d.id), status: "closed", resolution: "renewed", resolvedAt: new Date().toISOString(), resolvedBs: bsKey(now.y, now.m, now.d), renewalToId: nd.id, resolutionNote: g("rvNote").value.trim() };
-      await Store.put(old);
+      const old = { ...cur, status: "closed", resolution: "renewed", resolvedAt: new Date().toISOString(), resolvedBs: bsKey(now.y, now.m, now.d), renewalToId: nd.id, resolutionNote: g("rvNote").value.trim() };
+      await Store.commit([
+        { type: "deposits.put", value: nd },
+        { type: "deposits.put", value: old }
+      ]);
       const i = S.deps.findIndex(x => x.id === d.id); if (i >= 0) S.deps[i] = old;
+      S.deps.unshift(nd);
       logAudit("renew", `${d.holder} → ${fmtMoney(P, 0)} @ ${nd.rate}%`);
       Modal.close(); render();
       toast(L("नवीकरण अभिलेख भयो", "Renewal recorded") + " · " + fmtMoney(P, 0), { type: "success" });
@@ -6123,8 +6528,9 @@ function expectedInstallments(dep) {
     // quarter that the period falls in (Ashwin 30, Poush 30, Chaitra 30, Ashadh 31/32).
     let anchor = { ...s };
     const startDay = s.d;                      // keep the 30th/31st across the whole walk
-    for (let k = 1; k <= 60; k++) {
+    for (let k = 1; k <= 200; k++) {
       const periodEnd = addMonthsBs(anchor, freq, startDay);
+      if (!periodEnd) break;
       let due = periodEnd;
       if (dep.payout === "quarterly") {
         const q = fyQuarter(periodEnd);
@@ -6141,23 +6547,22 @@ function expectedInstallments(dep) {
       });
       if (diffDaysBs(due, m) === 0) break;
       anchor = due;
-      if (k > 40) break;
     }
     return out;
   }
-  // Monthly (and any other fixed-month cadence): the bank credits P·r/12 every
-  // month, and the last period is simply what is left between the previous
-  // installment and the maturity date. That stub is real interest — it used to
-  // be dropped whenever the next installment landed on/after maturity, which
-  // made "expected vs received" show a phantom short payment.
+  // Monthly / yearly (and other fixed-month cadences): use actual/365 across each
+  // segment so monthly and yearly installments reconcile with depositMath and
+  // accrueBetween. Any remaining tail before maturity is added as a stub.
   let anchor = { ...s };
   for (let k = 1; k <= 400; k++) {
     const d = addMonthsBs(s, freq * k, s.d);
+    if (!d) break;
     const gap = diffDaysBs(d, m);          // + = next installment still before maturity
     if (gap === 0) {                       // lands exactly on maturity → a normal installment
-      const gross = dep.principal * dep.rate / 100 * (freq / 12);
+      const days = Math.max(0, diffDaysBs(anchor, d));
+      const gross = dep.principal * dep.rate / 100 * (days / 365);
       const tds = gross * tdsPct / 100;
-      out.push({ due: d, key: bsKey(d.y, d.m, d.d), gross, tds, net: gross - tds, idx: k });
+      out.push({ due: d, key: bsKey(d.y, d.m, d.d), gross, tds, net: gross - tds, idx: k, from: { ...anchor }, days });
       break;
     }
     if (gap < 0 || gap < 12) {             // on/after maturity, or only a few days short of it
@@ -6165,9 +6570,10 @@ function expectedInstallments(dep) {
       if (days > 0) out.push(stub(dep, anchor, m, tdsPct, k));
       break;
     }
-    const gross = dep.principal * dep.rate / 100 * (freq / 12);
+    const days = Math.max(0, diffDaysBs(anchor, d));
+    const gross = dep.principal * dep.rate / 100 * (days / 365);
     const tds = gross * tdsPct / 100;
-    out.push({ due: d, key: bsKey(d.y, d.m, d.d), gross, tds, net: gross - tds, idx: k });
+    out.push({ due: d, key: bsKey(d.y, d.m, d.d), gross, tds, net: gross - tds, idx: k, from: { ...anchor }, days });
     anchor = d;
   }
   return out;
@@ -6216,8 +6622,8 @@ function accrueBetween(dep, from, to) {
  * Match receipts to installments: a credit is matched to the installment whose
  * date is closest (within RECON_TOL days). Unmatched credits are returned as "loose".
  */
-function reconcileDep(dep, receipts) {
-  const today = todayBs();
+function reconcileDep(dep, receipts, ref) {
+  const today = ref || todayBs();
   const inst = expectedInstallments(dep);
   const mine = receipts.filter(r => r.fdId === dep.id && parseBsKey(r.bsDate))
     .map(r => ({ ...r, _bs: parseBsKey(r.bsDate), _used: false }));
@@ -6245,12 +6651,12 @@ function reconcileDep(dep, receipts) {
     else if (duePast) status = "missing";
     return { ...i, duePast, receipt: rec, status, gap: rec ? Math.abs(diffDaysBs(i.due, rec._bs)) : null };
   });
-  // pass 2: credits that did not fit any installment (advance or lump-sum)
-  const loose = mine.filter(r => !takenR.has(r.id) && diffDaysJs(r._bs, today) <= 0)
+  // pass 2: past/today credits that did not fit any installment (advance or lump-sum)
+  const loose = mine.filter(r => !takenR.has(r.id) && diffDaysJs(r._bs, today) >= 0)
     .map(r => ({ ...r, _loose: true }));
   return { rows, loose };
 }
-/** BS date diff helper that tolerates loose credits in the future */
+/** BS date diff helper that tolerates out-of-range dates */
 function diffDaysJs(a, b) { try { return diffDaysBs(a, b); } catch (e) { return 0; } }
 
 /** whole-portfolio reconciliation */
@@ -6260,7 +6666,7 @@ function reconciliation(ref) {
   const items = [];
   let expected = 0, received = 0, missingAmt = 0, shortAmt = 0, missingN = 0, shortN = 0, paidN = 0, futureN = 0;
   deps.forEach(d => {
-    const r = reconcileDep(d, receipts);
+    const r = reconcileDep(d, receipts, ref);
     r.rows.forEach(row => {
       expected += row.net;
       if (row.status === "paid") { received += row.receipt.amount; paidN++; }
@@ -6269,7 +6675,10 @@ function reconciliation(ref) {
       if (row.status === "future") futureN++;
       if (row.status !== "future") items.push({ dep: d, ...row });
     });
-    r.loose.forEach(rc => items.push({ dep: d, due: parseBsKey(rc.bsDate), key: rc.bsDate, net: rc.amount, status: "unlinked", receipt: rc, duePast: true }));
+    r.loose.forEach(rc => {
+      received += (+rc.amount || 0);
+      items.push({ dep: d, due: parseBsKey(rc.bsDate), key: rc.bsDate, net: rc.amount, status: "unlinked", receipt: rc, duePast: true });
+    });
   });
   items.sort((a, b) => (a.status === "missing" ? -1 : 0) - (b.status === "missing" ? -1 : 0) || (a.key > b.key ? -1 : 1));
   return { items, expected, received, missingAmt, shortAmt, missingN, shortN, paidN, futureN, fds: deps.length };
@@ -6369,7 +6778,7 @@ function renderReconcile(view) {
 
   view.innerHTML = `
   <div class="grid stats">
-    ${statCard({ label: L3("अपेक्षित ब्याज", "Expected interest"), value: fmtMoneyShort(R.expected), sub: `${fmtNum(R.paidN + R.shortN + R.missingN + R.futureN)} ${L3("किस्ता", "installments")}`, icon: "₹" })}
+    ${statCard({ label: L3("अपेक्षित ब्याज", "Expected interest"), value: fmtMoneyShort(R.expected), sub: `${fmtNum(R.paidN + R.shortN + R.missingN + R.futureN)} ${L3("किस्ता", "installments")}`, icon: "₨" })}
     ${statCard({ label: L3("प्राप्त भएको", "Received"), value: fmtMoneyShort(R.received), sub: `${fmtNum(R.paidN + R.shortN)} ${L3("किस्ता मिल्यो", "installments matched")}`, icon: "✓", tone: "tone-green" })}
     ${statCard({ label: L3("नआएको", "Missing"), value: fmtMoneyShort(R.missingAmt), sub: `${fmtNum(R.missingN)} ${L3("किस्ता", "installments")}`, icon: "!", tone: "tone-rose" })}
     ${statCard({ label: L3("कम आएको", "Short"), value: fmtMoneyShort(R.shortAmt), sub: `${fmtNum(R.shortN)} ${L3("किस्ता", "installments")}`, icon: "△", tone: "tone-amber" })}
@@ -6377,7 +6786,7 @@ function renderReconcile(view) {
 
   <div class="card">
     <div class="card-head">
-      <h3>₹ ${L3("ब्याज भुक्तानी मिलान", "Interest payout reconciliation")}</h3>
+      <h3>₨ ${L3("ब्याज भुक्तानी मिलान", "Interest payout reconciliation")}</h3>
       <div class="row-gap">
         <button class="btn ghost sm" data-r="csv">⤓ ${t("csv")}</button>
         <button class="btn primary sm" data-r="add">+ ${L3("प्राप्ति", "Receipt")}</button>
@@ -6424,9 +6833,9 @@ function rcRow(i) {
       <small class="${i.status === "short" || i.status === "missing" ? "rose" : "muted"}">${i.status === "short" ? L3("कम", "short") + " " + fmtMoney(i.net - rec.amount, 0) : i.status === "missing" ? L3("अपेक्षित", "expected") + " " + fmtMoney(i.net, 0) : i.status === "future" ? bsShort(i.due) : ""}</small>
     </div>
     <div class="rc-acts">
-      ${i.status === "missing" || i.status === "short" ? `<button class="btn primary xs" data-rc="${i.dep.id}|${rec ? "" : i.key}">${L3("अभिलेख", "Record")}</button>` : ""}
-      ${rec && rec.id ? `<button class="icon-btn xs" data-rc="edit:${rec.id}" aria-label="edit">✎</button>` : ""}
-      ${rec && rec.id ? `<button class="icon-btn xs" data-rc="del:${rec.id}" aria-label="delete">🗑</button>` : ""}
+      ${i.status === "missing" || i.status === "short" ? `<button class="btn primary xs" data-rc="${esc(i.dep.id)}|${esc(rec ? "" : i.key)}">${L3("अभिलेख", "Record")}</button>` : ""}
+      ${rec && rec.id ? `<button class="icon-btn xs" data-rc="edit:${esc(rec.id)}" aria-label="edit">✎</button>` : ""}
+      ${rec && rec.id ? `<button class="icon-btn xs" data-rc="del:${esc(rec.id)}" aria-label="delete">🗑</button>` : ""}
     </div>
   </div>`;
 }
@@ -6479,18 +6888,18 @@ function renderTds(view) {
     ${rows.length ? `<div class="rc-list">${rows.map(r => `
       <div class="rc-row">
         <div class="rc-main">
-          <div class="rc-title">${esc(r.bank)} <span class="chip soft">${fyLabel(r.fy)}</span></div>
+          <div class="rc-title">${esc(r.bank)} <span class="chip soft">${esc(fyLabel(r.fy))}</span></div>
           <div class="rc-sub">${r.cert ? (r.cert.certNo ? "#" + esc(r.cert.certNo) + " · " : "") + L3("प्राप्त", "received") + " " + bsShort(parseBsKey(r.cert.bsDate)) : L3("प्रमाणपत्र अभिलेख छैन", "no certificate recorded")}</div>
         </div>
         <div class="rc-right"><b>${fmtMoney(r.cert ? r.cert.amount : 0, 0)}</b>
           <small>${L3("गणना", "computed")} ${fmtMoney(r.computed, 0)}</small></div>
         <div class="rc-acts">
           ${r.diff != null && Math.abs(r.diff) > 1 ? `<span class="chip ${Math.abs(r.diff) < r.computed * 0.02 ? "chip-amber" : "chip-rose"}">${r.diff > 0 ? "+" : ""}${fmtMoneyShort(r.diff)}</span>` : r.diff != null ? `<span class="chip chip-green">✓</span>` : ""}
-          <button class="icon-btn xs" data-c="edit:${r.cert ? r.cert.id : ""}" data-bank="${esc(r.bank)}" data-fy="${r.fy}">${r.cert ? "✎" : "+"}</button>
+          <button class="icon-btn xs" data-c="edit:${esc(r.cert ? r.cert.id : "")}" data-bank="${esc(r.bank)}" data-fy="${esc(String(r.fy))}">${r.cert ? "✎" : "+"}</button>
         </div>
       </div>`).join("")}</div>` : `<p class="muted pad center">${L3("बैंक छान्नुहोस् र प्रमाणपत्र थप्नुहोस्।", "Add a certificate to start reconciling.")}</p>`}
   </div>
-  <p class="note-line pad-x">${L3(`व्यक्तिको ब्याज आयमा ${toNeDigits(fmtNum(taxRateFor("individual"), 0))}% र संस्थाको ${toNeDigits(fmtNum(taxRateFor("organization"), 0))}% टीडीएस कट्टा हुन्छ। प्रमाणपत्र वर्षान्तमा बैंकबाट लिनुहोस् र यहाँ अभिलेख गर्नुहोस्।`, `TDS is ${fmtNum(taxRateFor("individual"), 0)}% on individual interest income and ${fmtNum(taxRateFor("organization"), 0)}% for institutions. Collect the certificate from the bank at year end and record it here.`)}</p>`;
+  <p class="note-line pad-x">${L3(`व्यक्तिको ब्याज आयमा ${fmtPct(taxRateFor("individual"), 2)}% र संस्थाको ${fmtPct(taxRateFor("organization"), 2)}% टीडीएस कट्टा हुन्छ। प्रमाणपत्र वर्षान्तमा बैंकबाट लिनुहोस् र यहाँ अभिलेख गर्नुहोस्।`, `TDS is ${fmtPct(taxRateFor("individual"), 2)}% on individual interest income and ${fmtPct(taxRateFor("organization"), 2)}% for institutions. Collect the certificate from the bank at year end and record it here.`)}</p>`;
   $$("[data-c]", view).forEach(b => b.onclick = () => {
     const a = b.dataset.c;
     if (a === "add") return openCertForm(null);
@@ -6586,8 +6995,9 @@ async function restoreDeps(ids) {
   } catch (err) { toast("Could not restore: " + err.message, { type: "error" }); }
 }
 async function purgeTrash(id) {
-  S.trash = (S.trash || []).filter(x => x.id !== id);
-  await saveTrash();
+  const next = (S.trash || []).filter(x => x.id !== id);
+  await Store.kvSet("trash", next);
+  S.trash = next;
   render();
 }
 function trashAge(x) {
@@ -6625,8 +7035,8 @@ function renderTrash(view) {
             <div class="dep-meta"><span>${fmtMoney(x.principal, 0)}</span><span class="sep">·</span><span>${fmtNum(x.rate, 2)}%</span><span class="sep">·</span><span>${fmtBsShort(parseBsKey(x.startDate))} → ${fmtBsShort(parseBsKey(x.maturityDate))}</span></div>
           </div>
           <div class="dep-right">
-            <button class="btn ghost sm" data-t="restore:${x.id}">↺ ${L3("फिर्ता", "Restore")}</button>
-            <button class="icon-btn xs" data-t="purge:${x.id}" aria-label="purge">✕</button>
+            <button class="btn ghost sm" data-t="restore:${esc(x.id)}">↺ ${L3("फिर्ता", "Restore")}</button>
+            <button class="icon-btn xs" data-t="purge:${esc(x.id)}" aria-label="purge">✕</button>
           </div>
         </div>`;
       }).join("") : `<p class="muted pad center">${L3("रद्दी खाली छ।", "The recycle bin is empty.")}</p>`}
@@ -6639,7 +7049,9 @@ function renderTrash(view) {
     if (v === "purge") {
       const ok = await confirmDialog({ title: L3("खाली गर्ने", "Empty bin"), danger: true, confirmText: t("delete"), message: L3(`${toNeDigits(list.length)} निक्षेप सधैंका लागि मेटिनेछ।`, `${list.length} deposits will be deleted permanently.`) });
       if (!ok) return;
-      S.trash = []; await saveTrash(); toast("✓"); render(); return;
+      await Store.kvSet("trash", []);
+      S.trash = [];
+      toast("✓"); render(); return;
     }
     const [act, id] = v.split(":");
     if (act === "restore") return restoreDeps([id]);
@@ -6684,7 +7096,7 @@ function openPremature(fdId) {
   const w = Modal.open(`
     <div class="resolve">
       <div class="field"><label>${L3("निक्षेप", "Deposit")}</label>
-        <select id="preFd" class="input">${deps.map(d => `<option value="${d.id}" ${d.id === cur ? "selected" : ""}>${esc(d.holder)} · ${esc(d.bank || "—")} · ${fmtMoneyShort(d.principal)} @ ${fmtNum(d.rate, 2)}%</option>`).join("")}</select></div>
+        <select id="preFd" class="input">${deps.map(d => `<option value="${esc(d.id)}" ${d.id === cur ? "selected" : ""}>${esc(d.holder)} · ${esc(d.bank || "—")} · ${fmtMoneyShort(d.principal)} @ ${fmtNum(d.rate, 2)}%</option>`).join("")}</select></div>
       <div class="field-row">
         <div class="field"><label>${L3("जरिवाना (दर घटाइ)", "Penalty (rate cut)")}</label>
           <select id="prePen" class="input">${[0, 0.5, 1, 1.5, 2, 3].map(p => `<option value="${p}" ${p == PRE.penalty ? "selected" : ""}>${fmtNum(p, 1)} %</option>`).join("")}</select></div>
@@ -6756,7 +7168,7 @@ function renderLoans(view) {
   const cost = open.reduce((a, l) => a + l._m.interest, 0);
   view.innerHTML = `
   <div class="grid stats">
-    ${statCard({ label: L3("खिचिएको ऋण", "Drawn"), value: fmtMoneyShort(drawn), sub: `${fmtNum(open.length)} ${L3("सक्रिय", "active")}`, icon: "₹" })}
+    ${statCard({ label: L3("खिचिएको ऋण", "Drawn"), value: fmtMoneyShort(drawn), sub: `${fmtNum(open.length)} ${L3("सक्रिय", "active")}`, icon: "₨" })}
     ${statCard({ label: L3("अहिलेसम्म ब्याज लागत", "Interest cost"), value: fmtMoneyShort(cost), sub: L3("ऋणमा", "on drawn loans"), icon: "%", tone: "tone-rose" })}
     ${statCard({ label: L3("नेट स्प्रेड", "Net spread"), value: fmtMoneyShort(open.reduce((a, l) => a + l._spread, 0)), sub: L3("निक्षेप प्रतिफल − ऋण लागत", "FD yield − loan cost"), icon: "↗", tone: open.reduce((a, l) => a + l._spread, 0) >= 0 ? "tone-green" : "tone-rose" })}
     ${statCard({ label: L3("औसत LTV", "Avg LTV"), value: fmtNum(open.length ? open.reduce((a, l) => a + l._ltv, 0) / open.length : 0, 1) + "%", sub: L3("धितो अनुपात", "against principal"), icon: "⚖" })}
@@ -6773,9 +7185,9 @@ function renderLoans(view) {
         </div>
         <div class="rc-right"><b>${fmtMoney(l.amount, 0)}</b><small>${L3("ब्याज", "interest")} ${fmtMoney(l._m.interest, 0)}</small></div>
         <div class="rc-acts">
-          ${l._m.open ? `<button class="btn ghost xs" data-l="close:${l.id}">${L3("चुक्ता", "Close")}</button>` : `<button class="btn ghost xs" data-l="reopen:${l.id}">${L3("फेरि खोल्ने", "Reopen")}</button>`}
-          <button class="icon-btn xs" data-l="edit:${l.id}" title="${t("edit")}">✎</button>
-          <button class="icon-btn xs" data-l="del:${l.id}" title="${t("delete")}">🗑</button>
+          ${l._m.open ? `<button class="btn ghost xs" data-l="close:${esc(l.id)}">${L3("चुक्ता", "Close")}</button>` : `<button class="btn ghost xs" data-l="reopen:${esc(l.id)}">${L3("फेरि खोल्ने", "Reopen")}</button>`}
+          <button class="icon-btn xs" data-l="edit:${esc(l.id)}" title="${t("edit")}">✎</button>
+          <button class="icon-btn xs" data-l="del:${esc(l.id)}" title="${t("delete")}">🗑</button>
         </div>
       </div>`).join("")}</div>` : `<p class="muted pad center">${L3("कुनै ऋण अभिलेख छैन।", "No loans recorded.")}</p>`}
   </div>
@@ -6786,20 +7198,23 @@ function renderLoans(view) {
     if (v.startsWith("edit:")) return openLoanForm(v.slice(5));
     if (v.startsWith("reopen:")) {
       const id = v.slice(7);
-      S.loans = Loans().map(l => l.id === id ? { ...l, endBs: null } : l);
-      await saveLoans(); await logAudit("loan_reopen", id); toast("✓", { type: "success" }); render(); return;
+      const next = Loans().map(l => l.id === id ? { ...l, endBs: null } : l);
+      await Store.kvSet("loans", next); S.loans = next;
+      await logAudit("loan_reopen", id); toast("✓", { type: "success" }); render(); return;
     }
     if (v.startsWith("close:")) {
       const id = v.slice(6);
-      S.loans = Loans().map(l => l.id === id ? { ...l, endBs: todayKey() } : l);
-      await saveLoans(); await logAudit("loan_close", id); toast("✓"); render(); return;
+      const next = Loans().map(l => l.id === id ? { ...l, endBs: todayKey() } : l);
+      await Store.kvSet("loans", next); S.loans = next;
+      await logAudit("loan_close", id); toast("✓"); render(); return;
     }
     if (v.startsWith("del:")) {
       const id = v.slice(4);
       const ok = await confirmDialog({ title: t("delete"), danger: true, confirmText: t("delete"), message: L3("यो ऋण अभिलेख मेटाउने?", "Delete this loan record?") });
       if (!ok) return;
-      S.loans = Loans().filter(l => l.id !== id);
-      await saveLoans(); await logAudit("loan_delete", id);
+      const next = Loans().filter(l => l.id !== id);
+      await Store.kvSet("loans", next); S.loans = next;
+      await logAudit("loan_delete", id);
       toast(t("deleted"), { type: "success" }); render();
     }
   });
@@ -7066,15 +7481,18 @@ function renderRates(view) {
             <div class="rc-sub">${r.quote ? `${L3("उद्धृत", "quoted")} ${bsShort(parseBsKey(r.quote.date))}${r.quote.notes ? " · " + esc(r.quote.notes) : ""}` : L3("उद्धरण छैन", "no quote yet")} · ${L3("बजार दायरा", "benchmark band")} ${fmtNum(bench.min, 1)}–${fmtNum(bench.max, 1)}%</div>
           </div>
           <div class="rc-right"><b>${r.quote ? fmtNum(r.quote.rate, 2) + "%" : "—"}</b><small>${L3("तपाईंको", "yours")} ${r.avgRate ? fmtNum(r.avgRate, 2) + "%" : "—"}</small></div>
-          <div class="rc-acts">${r.quote ? `<button class="icon-btn xs" data-q="del:${r.quote.id}">🗑</button>` : ""}</div>
+          <div class="rc-acts">${r.quote ? `<button class="icon-btn xs" data-q="del:${esc(r.quote.id)}">🗑</button>` : ""}</div>
         </div>`;
       }).join("") : `<p class="muted pad center">${L3("पहिलो दर उद्धरण थप्नुहोस्।", "Log your first rate quote.")}</p>`}
     </div>
   </div>`;
-  $$("[data-q]", view).forEach(b => b.onclick = () => {
+  $$("[data-q]", view).forEach(b => b.onclick = async () => {
     if (b.dataset.q === "add") return openQuoteForm();
     const id = b.dataset.q.slice(4);
-    S.rateQuotes = Quotes().filter(q => q.id !== id); saveQuotes(); render();
+    const next = Quotes().filter(q => q.id !== id);
+    await Store.kvSet("rateQuotes", next);
+    S.rateQuotes = next;
+    render();
   });
 }
 function openQuoteForm() {
@@ -7175,7 +7593,7 @@ function exportIcs(what) {
     }
     if (kind !== "maturity") {
       expectedInstallments(d).forEach((i, idx) => {
-        if (diffDaysBs(i.due, todayBs()) < 0) return;
+        if (diffDaysBs(i.due, todayBs()) > 0) return;
         evs.push({
           uid: `pay-${d.id}-${idx}`, date: i.due, end: addDaysBs(i.due, 1),
           title: `Interest due — ${d.bank || ""} ${fmtMoneyShort(i.net)}`,
@@ -7255,26 +7673,35 @@ function openBulkRenew() {
         const ok = await confirmDialog({ title: L3("नवीकरण", "Renew"), confirmText: L3("हुन्छ", "Yes"), message: L3(`${toNeDigits(lines.length)} निक्षेप नवीकरण गरिनेछ।`, `${lines.length} FDs will be renewed.`) });
         if (!ok) return;
         const made = [];
-        lines.forEach(x => {
+        const updatedOlds = new Map();
+        const nowIso = new Date().toISOString();
+        const nowKey = todayKey();
+        const note = L3("सामूहिक नवीकरण", "bulk renewal");
+        for (const x of lines) {
           const old = S.deps.find(z => z.id === x.d.id);
-          if (!old) return;
+          if (!old) continue;
           const mat = maturityFromDuration(x.start, x.months, "months");
+          if (!mat) {
+            toast(L3("परिपक्वता मिति मान्य दायराबाहिर छ", "Maturity date is outside the supported BS range"), { type: "error" });
+            return;
+          }
           const nu = safeNormalizeDep({
             holder: old.holder, bank: old.bank, branch: old.branch, rate: x.rate,
             principal: Math.round(x.P), startDate: bsKey(x.start.y, x.start.m, x.start.d),
             maturityDate: bsKey(mat.y, mat.m, mat.d), durationValue: x.months, durationUnit: "months",
             payout: old.payout, compounding: old.compounding, tdsRate: old.tdsRate,
             holderType: old.holderType, certStatus: old.certStatus, certNo: old.certNo, certBs: old.certBs,
-            renewalOfId: old.id, notes: L3("सामूहिक नवीकरण", "bulk renewal")
+            renewalOfId: old.id, notes: note
           }, "Invalid bulk renewal");
           if (!nu) return;
-          old.resolution = "renewed"; old.status = "closed"; old.renewalToId = nu.id;
-          old.resolvedBs = todayKey(); old.resolvedAt = new Date().toISOString();
-          old.resolutionNote = L3("सामूहिक नवीकरण", "bulk renewal");
+          updatedOlds.set(old.id, {
+            ...old, resolution: "renewed", status: "closed", renewalToId: nu.id,
+            resolvedBs: nowKey, resolvedAt: nowIso, resolutionNote: note
+          });
           made.push(nu);
-        });
-        await Store.putMany([...made, ...S.deps.filter(d => made.some(m => m.renewalOfId === d.id))]);
-        S.deps = [...made, ...S.deps];
+        }
+        await Store.commit([{ type: "deposits.putMany", value: [...made, ...updatedOlds.values()] }]);
+        S.deps = [...made, ...S.deps.map(z => updatedOlds.get(z.id) || z)];
         await logAudit("bulk_renew", `${made.length} FDs`);
         Modal.close();
         toast(`↻ ${fmtNum(made.length)} ${L3("नवीकरण भयो", "renewed")}`, { type: "success" });
@@ -7287,9 +7714,12 @@ function openBulkRenew() {
 
 /* ---------------- encrypted backup ---------------- */
 async function deriveKey(pass, saltB64) {
-  const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
-  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
+  const c = requireSubtleCrypto();
+  const cleanSalt = safeBase64(saltB64);
+  if (!cleanSalt) throw new Error("Invalid backup salt");
+  const salt = Uint8Array.from(atob(cleanSalt), ch => ch.charCodeAt(0));
+  const base = await c.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+  return c.subtle.deriveKey(
     { name: "PBKDF2", salt, iterations: 150000, hash: "SHA-256" },
     base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
   );
@@ -7304,6 +7734,9 @@ const b64 = buf => {
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
 async function encryptedBackup() {
+  let c;
+  try { c = requireSubtleCrypto(); }
+  catch (e) { toast(e.message, { type: "error", duration: 6000 }); return; }
   const pass = await promptDialog({
     title: "🔐 " + L3("इन्क्रिप्टेड ब्याकअप", "Encrypted backup"),
     label: L3("पासवर्ड (कम्तीमा ६ अक्षर)", "Password (6+ characters)"),
@@ -7313,21 +7746,28 @@ async function encryptedBackup() {
   if (!pass || pass.length < 6) { if (pass) toast(L3("पासवर्ड छोटो छ", "Password too short"), { type: "error" }); return; }
   try {
     const atts = await Store.attachAll().catch(() => []);
+    const runs = await Store.kvGet("interestRuns", []).catch(() => []);
     const payload = {
       app: "FD Manager", appVersion: 3, exportedAt: new Date().toISOString(),
       exportedBs: todayKey(), developer: "Santosh Phuyal",
-      settings: { lang: S.lang, num: S.num, accent: S.accent, memory: S.memory, brand: S.brand || {} },
+      settings: { lang: S.lang, num: S.num, accent: S.accent, memory: S.memory },
+      brand: S.brand || {},
+      taxRates: S.taxRates || { ...TAX_DEFAULTS },
       deposits: S.deps, attachments: atts,
-      interestRuns: await Store.kvGet("interestRuns", []),
+      interestRuns: runs,
+      calcScenarios: S.calcScenarios || [],
       receipts: S.receipts || [], loans: S.loans || [], rateQuotes: S.rateQuotes || [],
       tdsCerts: S.tdsCerts || [], trash: S.trash || [], aiBench: S.aiBench || null
     };
-    const saltB64 = b64(crypto.getRandomValues(new Uint8Array(16)));
-    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const saltB64 = b64(c.getRandomValues(new Uint8Array(16)));
+    const iv = c.getRandomValues(new Uint8Array(12));
     const key = await deriveKey(pass, saltB64);
-    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(payload)));
+    const ct = await c.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(payload)));
     const file = { app: "FD Manager", encrypted: true, v: 1, kdf: "PBKDF2-SHA256-150k", cipher: "AES-GCM-256", salt: saltB64, iv: b64(iv), data: b64(ct) };
     downloadText(JSON.stringify(file), `fd-manager-encrypted-${stamp()}.json`, "application/json");
+    const nowIso = new Date().toISOString();
+    S.lastExport = nowIso;
+    Store.kvSet("lastExport", nowIso).catch(() => {});
     await logAudit("backup_encrypted", `${S.deps.length} deposits`);
     toast("🔐 " + L3("इन्क्रिप्टेड ब्याकअप सुरक्षित भयो", "Encrypted backup saved"), { type: "success" });
   } catch (e) {
@@ -7335,6 +7775,13 @@ async function encryptedBackup() {
   }
 }
 async function restoreEncrypted(data, filename) {
+  let c;
+  try { c = requireSubtleCrypto(); }
+  catch (e) { toast(e.message, { type: "error", duration: 6000 }); return; }
+  if (!data || typeof data !== "object" || !safeBase64(data.salt) || !safeBase64(data.iv) || !safeBase64(data.data)) {
+    toast(L3("अमान्य इन्क्रिप्टेड ब्याकअप फाइल", "Invalid encrypted backup file"), { type: "error" });
+    return;
+  }
   const pass = await promptDialog({
     title: "🔐 " + L3("इन्क्रिप्टेड ब्याकअप खोल्ने", "Open encrypted backup"),
     label: L3("पासवर्ड", "Password"), type: "password",
@@ -7344,23 +7791,31 @@ async function restoreEncrypted(data, filename) {
   if (!pass) return;
   try {
     const key = await deriveKey(pass, data.salt);
-    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(data.iv) }, key, unb64(data.data));
+    const pt = await c.subtle.decrypt({ name: "AES-GCM", iv: unb64(safeBase64(data.iv)) }, key, unb64(safeBase64(data.data)));
     const payload = JSON.parse(new TextDecoder().decode(pt));
     if (!payload || typeof payload !== "object" || !Array.isArray(payload.deposits)) throw new Error("not an FD Manager backup");
     const scenarioCount = Array.isArray(payload.calcScenarios) ? payload.calcScenarios.length : 0;
-    const ok = await confirmDialog({
-      title: t("restore"), confirmText: t("restore"),
-      message: L3(
-        `${toNeDigits(payload.deposits.length)} निक्षेप · ${toNeDigits(scenarioCount)} परिदृश्य भेटियो — मर्ज गर्ने?`,
-        `${payload.deposits.length} deposits · ${scenarioCount} calculator scenarios found — merge them?`
-      )
+    if (!payload.deposits.length && !scenarioCount) throw new Error("no deposits or calculator scenarios found");
+    const foundLine = L3(
+      `${toNeDigits(payload.deposits.length)} निक्षेप · ${toNeDigits(scenarioCount)} परिदृश्य भेटियो — के गर्ने?`,
+      `${payload.deposits.length} deposits · ${scenarioCount} calculator scenarios found — what should happen?`
+    );
+    const choice = await confirmDialog({
+      title: t("restore"), confirmText: t("restore"), message: foundLine,
+      extra: `<div class="restore-opts">
+        <label class="radio"><input type="radio" name="rmode" value="merge" checked><span><b>Merge</b><small>${LANG === "ne" ? "नयाँ थप्ने, उही ID भएको अद्यावधिक गर्ने" : "Add new, update matching IDs"}</small></span></label>
+        <label class="radio"><input type="radio" name="rmode" value="replace"><span><b>Replace</b><small>${LANG === "ne" ? "सबै मेटेर ब्याकअपबाट पुनःस्थापना" : "Erase everything, then restore"}</small></span></label>
+      </div>`,
+      result: w => ($$('input[name=rmode]', w).find(r => r.checked) || {}).value || "merge"
     });
-    if (!ok) return;
+    if (!choice) return;
+    const finalMode = choice === "replace" ? "replace" : "merge";
+    S.interestRuns = await Store.kvGet("interestRuns", []).catch(() => S.interestRuns || []);
     const list = payload.deposits.map(normalizeDep);
-    const { ops, next } = buildBackupCommit(payload, list, "merge");
+    const { ops, next } = buildBackupCommit(payload, list, finalMode);
     await Store.commit(ops);
     applyBackupState(next);
-    await logAudit("restore_encrypted", `${list.length} deposits`);
+    await logAudit("restore_encrypted", `${list.length} deposits (${finalMode})`);
     toast("🔓 " + L3("पुनःस्थापना भयो", "Restored") + " · " + fmtNum(list.length) + " " + t("fdCount") + " · " + fmtNum(Math.min(scenarioCount, 100)) + " " + L3("परिदृश्य", "scenarios"), { type: "success" });
   } catch (e) {
     toast(L3("पासवर्ड मिलेन वा फाइल बिग्रियो", "Wrong password or corrupted file") + ": " + e.message, { type: "error", duration: 5000 });
@@ -7369,15 +7824,6 @@ async function restoreEncrypted(data, filename) {
 
 /* ---------------- audit trail with diffs ---------------- */
 let AUD = { q: "", type: "all", limit: 200 };
-function diffFields(before, after) {
-  const out = [];
-  const keys = ["holder", "bank", "branch", "fdNo", "principal", "rate", "startDate", "maturityDate", "payout", "compounding", "tdsRate", "holderType", "certStatus", "certNo", "certBs", "status", "notes", "resolution", "settledAmount"];
-  keys.forEach(k => {
-    const a = before ? before[k] : null, b = after ? after[k] : null;
-    if (String(a == null ? "" : a) !== String(b == null ? "" : b)) out.push({ field: k, from: a, to: b });
-  });
-  return out;
-}
 async function renderAuditLog(view) {
   const all = (await Store.auditAll()).reverse();
   const types = [...new Set(all.map(a => a.type))];
@@ -7407,7 +7853,7 @@ async function renderAuditLog(view) {
       ${shown.length ? shown.map(r => {
         const d = r.diff || [];
         return `<div class="aud-row">
-          <div class="aud-ico">${({ add: "＋", edit: "✎", delete: "🗑", bulk_delete: "🗑", bulk_edit: "✎", restore: "⤒", backup: "⤓", export_csv: "⤓", export_xlsx: "⤓", print_list: "⎙", smart_add: "✨", pin: "🔒", trash: "🗑", undelete: "↺", receipt_add: "₹", receipt_delete: "🗑", loan_add: "🏦", loan_close: "✓", rate_quote: "⚑", bulk_renew: "↻", backup_encrypted: "🔐", restore_encrypted: "🔓", ladder_create: "▦", tds_cert: "📄", settlement: "✓", renew: "↻" }[r.type] || "•")}</div>
+          <div class="aud-ico">${({ add: "＋", edit: "✎", delete: "🗑", bulk_delete: "🗑", bulk_edit: "✎", restore: "⤒", backup: "⤓", export_csv: "⤓", export_xlsx: "⤓", print_list: "⎙", smart_add: "✨", pin: "🔒", trash: "🗑", undelete: "↺", receipt_add: "₨", receipt_delete: "🗑", loan_add: "🏦", loan_close: "✓", rate_quote: "⚑", bulk_renew: "↻", backup_encrypted: "🔐", restore_encrypted: "🔓", ladder_create: "▦", tds_cert: "📄", settlement: "✓", renew: "↻" }[r.type] || "•")}</div>
           <div class="aud-main">
             <div class="aud-top"><b>${esc(r.type.replace(/_/g, " "))}</b><span>${esc(r.detail || "")}</span></div>
             ${d.length ? `<div class="aud-diff">${d.slice(0, 6).map(x => `<div class="df"><i>${esc(x.field)}</i><s>${esc(x.from == null ? "—" : x.from)}</s><b>${esc(x.to == null ? "—" : x.to)}</b></div>`).join("")}${d.length > 6 ? `<small>+${d.length - 6}</small>` : ""}</div>` : ""}
@@ -7434,7 +7880,7 @@ async function renderAuditLog(view) {
       printHtml("Audit trail", `<h1>Audit trail</h1>
         <p class="sub">${fmtNum(rows.length)} entries · ${formatBs(todayBs().y, todayBs().m, todayBs().d, "long")}</p>
         <table class="pt"><thead><tr><th style="width:14%">When</th><th style="width:18%">Action</th><th>Detail</th><th style="width:26%">Changes</th></tr></thead>
-        <tbody>${rows.slice(0, 400).map(r => `<tr><td>${r.bs || ""}<br><small>${new Date(r.ts).toTimeString().slice(0, 5)}</small></td><td>${esc(r.type)}</td><td>${esc(r.detail || "")}</td><td><small>${(r.diff || []).map(x => `${esc(x.field)}: ${esc(String(x.from))} → ${esc(String(x.to))}`).join("<br>")}</small></td></tr>`).join("")}</tbody></table>
+        <tbody>${rows.slice(0, 400).map(r => `<tr><td>${esc(r.bs || "")}<br><small>${esc(new Date(r.ts).toTimeString().slice(0, 5))}</small></td><td>${esc(r.type)}</td><td>${esc(r.detail || "")}</td><td><small>${(r.diff || []).map(x => `${esc(x.field)}: ${esc(String(x.from))} → ${esc(String(x.to))}`).join("<br>")}</small></td></tr>`).join("")}</tbody></table>
         <div class="sign-row"><div>Prepared by ${esc(orgName())}</div><div>Audited by</div></div>`, { wide: true });
     }
   });
@@ -7670,8 +8116,8 @@ function renderCerts(view) {
     </div>
     <div class="dep-list">
       ${rows.length ? rows.map(d => `
-        <div class="dep-row cert-row" data-open="${d.id}">
-          <label class="cbx" onclick="event.stopPropagation()"><input type="checkbox" data-csel="${d.id}" ${S.sel.has(d.id) ? "checked" : ""}><span></span></label>
+        <div class="dep-row cert-row" data-open="${esc(d.id)}">
+          <label class="cbx" data-stop><input type="checkbox" data-csel="${esc(d.id)}" ${S.sel.has(d.id) ? "checked" : ""}><span></span></label>
           <div class="dep-main">
             <div class="dep-title">${esc(d.holder)} ${certBadge(d)}</div>
             <div class="dep-sub">${esc(d.bank || "—")}${d.fdNo ? " · #" + esc(d.fdNo) : ""}${d.certNo ? " · " + esc(d.certNo) : ""}</div>
@@ -7684,8 +8130,8 @@ function renderCerts(view) {
           </div>
           <div class="dep-right">
             <div class="dep-amt">${fmtMoneyShort(d._tds)}</div>
-            <div class="cert-quick" onclick="event.stopPropagation()">
-              ${["notYet", "obtained", "notApplicable"].map(k => `<button class="mini-chip ${d.certStatus === k ? "on" : ""}" data-cs="${d.id}|${k}" title="${CERT_STATES[k].ne}">${CERT_STATES[k].ico}</button>`).join("")}
+            <div class="cert-quick" data-stop>
+              ${["notYet", "obtained", "notApplicable"].map(k => `<button class="mini-chip ${d.certStatus === k ? "on" : ""}" data-cs="${esc(d.id)}|${k}" title="${esc(CERT_STATES[k].ne)}">${CERT_STATES[k].ico}</button>`).join("")}
             </div>
           </div>
         </div>`).join("") : `<p class="muted pad center">${t("noResults")}</p>`}
@@ -7696,16 +8142,17 @@ function renderCerts(view) {
 
   $$("[data-crf]", view).forEach(b => b.onclick = () => { CR.filter = b.dataset.crf; render(); });
   if ($("#crBank", view)) $("#crBank", view).onchange = e => { CR.bank = e.target.value; render(); };
-  $$("[data-cs]", view).forEach(b => b.onclick = async () => {
+  $$("[data-stop]", view).forEach(el => el.onclick = e => e.stopPropagation());
+  $$("[data-cs]", view).forEach(b => b.onclick = async e => {
+    e.stopPropagation();
     const [id, k] = b.dataset.cs.split("|");
     const d = S.deps.find(x => x.id === id);
     if (!d) return;
     const before = { ...d };
-    d.certStatus = k;
-    if (k === "obtained" && !d.certBs) d.certBs = todayKey();
-    d.updatedAt = new Date().toISOString();
-    await Store.put(d);
-    await logAudit("cert_status", `${d.holder} · ${k}`, depDiff(before, d));
+    const updated = { ...d, certStatus: k, certBs: k === "obtained" && !d.certBs ? todayKey() : d.certBs, updatedAt: new Date().toISOString() };
+    await Store.put(updated);
+    Object.assign(d, updated);
+    await logAudit("cert_status", `${updated.holder} · ${k}`, depDiff(before, updated));
     render();
   });
   $$("[data-open]", view).forEach(r => r.onclick = () => openDepositView(r.dataset.open));
@@ -7767,7 +8214,6 @@ function renderCerts(view) {
    =========================================================== */
 
 /* ---------------- small shared helpers ---------------- */
-function L4(ne, en) { return LANG === "ne" ? ne : en; }
 function bsMonthName(m, short) {
   if (LANG === "ne") return short ? BS_MONTHS_NE[m - 1].slice(0, 4) : BS_MONTHS_NE[m - 1];
   return short ? BS_MONTHS_SHORT_EN[m - 1] : BS_MONTHS_EN[m - 1];
@@ -7910,7 +8356,7 @@ function nextPayoutCard() {
   if (!n) {
     const anyPeriodic = enriched().some(d => isPeriodic(d) && d._status === "active");
     return `<section class="card np-card np-empty">
-      <div class="card-head"><h3>₹ ${L3("यो त्रैमासको ब्याज", "Interest — current quarter")}</h3>
+      <div class="card-head"><h3>₨ ${L3("यो त्रैमासको ब्याज", "Interest — current quarter")}</h3>
         <span class="chip soft">${periodLbl}</span></div>
       <p class="muted pad">${anyPeriodic
         ? L3("यो त्रैमासमा कुनै भुक्तानी बाँकी छैन — अघिल्लो त्रैमासको ब्याज बैंकले भुक्तानी गरिसकेको मानिएको छ।", "Nothing left to receive this quarter — last quarter's interest is treated as already paid by the bank.")
@@ -7925,7 +8371,7 @@ function nextPayoutCard() {
   const tone = n.late ? "tone-rose" : days <= 7 ? "tone-amber" : "tone-green";
   const stateChip = `<span class="chip chip-green"><i></i>${L3("अपेक्षित", "expected")}</span>`;
   return `<section class="card np-card ${tone}">
-    <div class="card-head"><h3>₹ ${L3("अर्को ब्याज भुक्तानी", "Next interest payout")}</h3>
+    <div class="card-head"><h3>₨ ${L3("अर्को ब्याज भुक्तानी", "Next interest payout")}</h3>
       <div class="row-gap">${stateChip}<button class="link" data-act="recon">${L3("मिलान", "reconcile")} →</button></div></div>
     <p class="np-period">${periodLbl} ${L3("को बाँकी ब्याज — अघिल्ला त्रैमास भुक्तानी भइसकेको।", "— what is still to come; earlier quarters are already paid.")}</p>
     <div class="np-body">
@@ -7944,8 +8390,8 @@ function nextPayoutCard() {
       </div>
     </div>
     <div class="np-actions">
-      <button class="btn primary sm" data-act="recv" data-id="${d.id}">✓ ${L3("प्राप्त भयो", "Mark received")}</button>
-      <button class="btn ghost sm" data-act="viewfd" data-id="${d.id}">${L3("महिना/त्रैमास विवरण", "Month / quarter view")}</button>
+      <button class="btn primary sm" data-act="recv" data-id="${esc(d.id)}">✓ ${L3("प्राप्त भयो", "Mark received")}</button>
+      <button class="btn ghost sm" data-act="viewfd" data-id="${esc(d.id)}">${L3("महिना/त्रैमास विवरण", "Month / quarter view")}</button>
       <button class="btn ghost sm" data-act="cashflow">📈 ${L3("नगद प्रवाह", "Cashflow")}</button>
     </div>
     ${currentPeriodSummary(n)}
@@ -7960,7 +8406,7 @@ function currentPeriodSummary(n) {
   return `<div class="np-qsum">
     <div class="npq-total"><span>${L3("यो त्रैमासमा बाँकी", "left this quarter")}</span><b>${fmtMoney(tot, 0)}</b>
       <small>${toNeDigits(rows.length)} ${L3("भुक्तानी", "payouts")}</small></div>
-    ${rest.map(x => `<div class="np-next-row" data-act="viewfd" data-id="${x.dep.id}">
+    ${rest.map(x => `<div class="np-next-row" data-act="viewfd" data-id="${esc(x.dep.id)}">
       <span class="npr-date">${toNeDigits(x.row.due.d)} ${bsMonthName(x.row.due.m, true)}</span>
       <span class="npr-name">${esc(x.dep.holder)}<small> · ${esc(x.dep.bank || "—")}</small></span>
       <span class="npr-amt">${fmtMoneyShort(x.row.net)}</span>
@@ -7976,7 +8422,7 @@ function nextPayoutList(n) {
     <div class="np-next-head">${L3("यही त्रैमासका अन्य भुक्तानी", "Elsewhere this quarter")}</div>
     ${rows.slice(0, 3).map(x => {
       const gap = diffDaysJs(todayBs(), x.row.due);
-      return `<div class="np-next-row" data-act="viewfd" data-id="${x.dep.id}">
+      return `<div class="np-next-row" data-act="viewfd" data-id="${esc(x.dep.id)}">
         <span class="npr-date">${toNeDigits(x.row.due.d)} ${bsMonthName(x.row.due.m, true)}</span>
         <span class="npr-name">${esc(x.dep.holder)}<small> · ${esc(x.dep.bank || "—")}</small></span>
         <span class="npr-amt">${fmtMoneyShort(x.row.net)}</span>
@@ -8060,7 +8506,7 @@ function renderCashflow(view) {
   const fmtMonth = (x) => `${bsMonthName(x.m, true)} ${toNeDigits(String(x.y).slice(2))}`;
   view.innerHTML = `
   <div class="grid stats">
-    ${statCard({ label: L3(`${toNeDigits(months)} महिनाको ब्याज`, `Interest · ${months} mo`), value: fmtMoneyShort(S1.total), sub: `${L3("औसत", "avg")} ${fmtMoneyShort(S1.avg)}/${L3("महिना", "mo")}`, icon: "₹", tone: "tone-green" })}
+    ${statCard({ label: L3(`${toNeDigits(months)} महिनाको ब्याज`, `Interest · ${months} mo`), value: fmtMoneyShort(S1.total), sub: `${L3("औसत", "avg")} ${fmtMoneyShort(S1.avg)}/${L3("महिना", "mo")}`, icon: "₨", tone: "tone-green" })}
     ${statCard({ label: L3("सबैभन्दा राम्रो महिना", "Best month"), value: S1.peak ? fmtMonth(S1.peak) : "—", sub: S1.peak ? fmtMoney(S1.peak.interest, 0) : "", icon: "▲" })}
     ${statCard({ label: L3("पुँजी फिर्ता", "Principal back"), value: fmtMoneyShort(S1.principalBack), sub: L3("परिपक्व भएर", "from maturities"), icon: "↩" })}
     ${statCard({ label: L3("कमजोर महिना", "Weak months"), value: fmtNum(S1.dryCount), sub: S1.gapRun > 1 ? L3(`${toNeDigits(S1.gapRun)} महिना लगातार`, `${S1.gapRun}-month gap`) : L3("नगद प्रवाह", "cashflow"), icon: "▽", tone: S1.gapRun > 2 ? "tone-amber" : "" })}
@@ -8122,8 +8568,8 @@ function openCashflowMonth(key) {
     <div class="cf-month">
       <div class="cfm-head"><b>${bsMonthName(m)} ${toNeDigits(y)}</b>
         <span>${L("ब्याज", "interest")} ${fmtMoney(b.interest, 2)} · ${L("पुँजी", "principal")} ${fmtMoney(b.principal, 2)}</span></div>
-      ${b.parts.length ? b.parts.map(p => `<div class="cfm-row" data-open="${p.d.id}">
-        <span class="cfm-ico">${p.kind === "int" ? "₹" : p.kind === "mat" ? "⚑" : "↩"}</span>
+      ${b.parts.length ? b.parts.map(p => `<div class="cfm-row" data-open="${esc(p.d.id)}">
+        <span class="cfm-ico">${p.kind === "int" ? "₨" : p.kind === "mat" ? "⚑" : "↩"}</span>
         <div class="cfm-main"><b>${esc(p.d.holder)}</b><small>${esc(p.d.bank || "—")} · ${p.kind === "int" ? L("ब्याज भुक्तानी", "interest payout") : p.kind === "mat" ? L("परिपक्व भुक्तानी", "maturity payout") : L("पुँजी फिर्ता", "principal back")}</small></div>
         <b class="cfm-amt">${fmtMoney(p.amt, 0)}</b></div>`).join("") : `<p class="muted pad center">${L("यो महिना केही छैन", "Nothing this month")}</p>`}
     </div>`, { title: L("नगद प्रवाह विवरण", "Cashflow detail"), size: "sm", sheet: true });
@@ -8175,13 +8621,13 @@ function certAlertCard() {
     <p class="ca-lead">${L3(`ब्याज भुक्तानी भएको ${toNeDigits(CERT_GRACE_DAYS)} दिनभित्र प्रमाणपत्र नआएको — बैंकमा सम्झाउनुहोस्।`, `No certificate arrived within ${CERT_GRACE_DAYS} days of the interest payout — these need chasing at the bank.`)}
       <b>${L3("कुल टीडीएस", "TDS at stake")} ${fmtMoney(total, 0)}</b></p>
     <div class="ca-list">
-      ${rows.slice(0, 4).map(r => `<div class="ca-row" data-open="${r.dep.id}">
+      ${rows.slice(0, 4).map(r => `<div class="ca-row" data-open="${esc(r.dep.id)}">
         <div class="ca-main"><b>${esc(r.dep.holder)}</b><small>${esc(r.dep.bank || "—")} · ${L3("भुक्तानी", "payout")} ${bsShort(r.since)}</small></div>
         <div class="ca-days"><b class="rose">${toNeDigits(r.overdueBy)}</b><small>${L3("दिन ढिलो", "days over")}</small></div>
         <div class="ca-amt">${fmtMoneyShort(r.tds)}</div>
-        <div class="ca-acts" onclick="event.stopPropagation()">
-          <button class="mini-chip" data-ca="obtained:${r.dep.id}" title="${L3("प्राप्त भयो", "mark obtained")}">📄</button>
-          <button class="mini-chip" data-ca="na:${r.dep.id}" title="${L3("लागू हुँदैन", "not applicable")}">—</button>
+        <div class="ca-acts" data-stop>
+          <button class="mini-chip" data-ca="obtained:${esc(r.dep.id)}" title="${L3("प्राप्त भयो", "mark obtained")}">📄</button>
+          <button class="mini-chip" data-ca="na:${esc(r.dep.id)}" title="${L3("लागू हुँदैन", "not applicable")}">—</button>
         </div>
       </div>`).join("")}
     </div>
@@ -8189,16 +8635,18 @@ function certAlertCard() {
   </section>`;
 }
 function wireCertAlert(root) {
-  $$("[data-ca]", root).forEach(b => b.onclick = async () => {
+  $$(".ca-acts[data-stop]", root).forEach(el => el.onclick = e => e.stopPropagation());
+  $$("[data-ca]", root).forEach(b => b.onclick = async e => {
+    e.stopPropagation();
     const [kind, id] = b.dataset.ca.split(":");
     const d = S.deps.find(x => x.id === id);
     if (!d) return;
     const before = { ...d };
-    d.certStatus = kind === "na" ? "notApplicable" : "obtained";
-    if (d.certStatus === "obtained" && !d.certBs) d.certBs = todayKey();
-    d.updatedAt = new Date().toISOString();
-    await Store.put(d);
-    await logAudit("cert_status", `${d.holder} · ${d.certStatus}`, depDiff(before, d));
+    const status = kind === "na" ? "notApplicable" : "obtained";
+    const updated = { ...d, certStatus: status, certBs: status === "obtained" && !d.certBs ? todayKey() : d.certBs, updatedAt: new Date().toISOString() };
+    await Store.put(updated);
+    Object.assign(d, updated);
+    await logAudit("cert_status", `${updated.holder} · ${status}`, depDiff(before, updated));
     toast("✓ " + t("updated"), { type: "success" });
     render();
   });
@@ -8245,7 +8693,7 @@ function ledgerBlockHtml(d) {
     </div>`).join("");
 
   return `<div class="ledger-block">
-    <div class="lb-head"><b>₹ ${L3("ब्याज — महिना र त्रैमास", "Interest — month & quarter")}</b>
+    <div class="lb-head"><b>₨ ${L3("ब्याज — महिना र त्रैमास", "Interest — month & quarter")}</b>
       <span class="chip soft">${t(d.payout === "onMaturity" ? "atEnd" : d.payout)}</span></div>
     <div class="lb-sum">
       <div><span>${L3("जीवनकाल नेट", "life net")}</span><b class="green">${fmtMoney(lifeNet, 0)}</b></div>
@@ -8357,22 +8805,22 @@ function openPayoutLedger(id) {
                 <span class="lgm-t">${r.status === "paid" ? "✓ " + L3("प्राप्त", "paid") : r.status === "missing" ? L3("नआएको", "missing") : r.status === "short" ? L3("कम", "short") : ""}</span>
                 <b>${fmtMoneyShort(r.net)}</b>
                 <div class="lgm-acts">
-                  ${r.receipt ? `<button class="mini-chip" data-lgr="del:${r.receipt.id}" title="${t("delete")}">🗑</button>` : ""}
-                  ${r.status !== "paid" ? `<button class="mini-chip" data-lgr="recv:${r.key}:${r.net.toFixed(2)}" title="${L3("प्राप्त भयो", "mark received")}">✓</button>` : `<button class="mini-chip" data-lgr="edit:${r.receipt ? r.receipt.id : ""}" title="${t("edit")}">✎</button>`}
+                  ${r.receipt ? `<button class="mini-chip" data-lgr="del:${esc(r.receipt.id)}" title="${t("delete")}">🗑</button>` : ""}
+                  ${r.status !== "paid" ? `<button class="mini-chip" data-lgr="recv:${esc(r.key)}:${r.net.toFixed(2)}" title="${L3("प्राप्त भयो", "mark received")}">✓</button>` : `<button class="mini-chip" data-lgr="edit:${esc(r.receipt ? r.receipt.id : "")}" title="${t("edit")}">✎</button>`}
                 </div>
               </div>`).join("")}
             </div>`;
           }).join("")}
         </div>` : LG.tab === "list" ? `<div class="lg-list">
           <div class="lgl-head"><span>${L3("मिति (वि.सं.)", "Date (BS)")}</span><span>${L3("कुल", "Gross")}</span><span>${L3("टीडीएस", "TDS")}</span><span>${L3("नेट", "Net")}</span><span>${L3("अवस्था", "Status")}</span><span></span></div>
-          ${rows.map(r => `<div class="lgl-row" data-lgr-row="${r.key}">
+          ${rows.map(r => `<div class="lgl-row" data-lgr-row="${esc(r.key)}">
             <span>${bsKey(r.due.y, r.due.m, r.due.d)}</span>
             <span>${fmtMoney(r.gross, 2)}</span>
             <span class="rose">${fmtMoney(r.tds, 2)}</span>
             <span><b>${fmtMoney(r.net, 2)}</b></span>
             <span>${r.status === "paid" ? `<span class="chip chip-green">✓</span>` : r.status === "missing" ? `<span class="chip chip-rose">${L3("नआएको", "missing")}</span>` : r.status === "short" ? `<span class="chip chip-amber">${L3("कम", "short")}</span>` : `<span class="chip soft">${L3("बाँकी", "future")}</span>`}</span>
             <span class="lgl-acts">
-              ${r.receipt ? `<button class="mini-chip" data-lgr="del:${r.receipt.id}">🗑</button><button class="mini-chip" data-lgr="edit:${r.receipt.id}">✎</button>` : `<button class="mini-chip" data-lgr="recv:${r.key}:${r.net.toFixed(2)}">✓</button>`}
+              ${r.receipt ? `<button class="mini-chip" data-lgr="del:${esc(r.receipt.id)}">🗑</button><button class="mini-chip" data-lgr="edit:${esc(r.receipt.id)}">✎</button>` : `<button class="mini-chip" data-lgr="recv:${esc(r.key)}:${r.net.toFixed(2)}">✓</button>`}
             </span>
           </div>`).join("")}
         </div>` : (() => {
@@ -8454,7 +8902,7 @@ function openReceiptForm(fdId, prefill, editId) {
   const editing = editId ? Receipts().find(r => r.id === editId) : null;
   const deps = enriched().filter(d => d._status !== "closed" || d.resolution);
   const base = editing || prefill || {};
-  const opts = deps.map(d => `<option value="${d.id}" ${d.id === (fdId || base.fdId) ? "selected" : ""}>${esc(d.holder)} · ${esc(d.bank || "—")} · ${fmtMoneyShort(d.principal)}</option>`).join("");
+  const opts = deps.map(d => `<option value="${esc(d.id)}" ${d.id === (fdId || base.fdId) ? "selected" : ""}>${esc(d.holder)} · ${esc(d.bank || "—")} · ${fmtMoneyShort(d.principal)}</option>`).join("");
   const w = Modal.open(`
     <div class="resolve">
       <div class="field"><label>${L3("निक्षेप", "Deposit")}</label>
@@ -8525,7 +8973,7 @@ function openLoanForm(editId) {
   const w = Modal.open(`
     <div class="resolve">
       <div class="field"><label>${L3("धितो निक्षेप", "Collateral FD")}</label>
-        <select id="lnFd" class="input">${deps.map(d => `<option value="${d.id}" ${b.fdId === d.id ? "selected" : ""}>${esc(d.holder)} · ${esc(d.bank || "—")} · ${fmtMoneyShort(d.principal)}</option>`).join("")}</select></div>
+        <select id="lnFd" class="input">${deps.map(d => `<option value="${esc(d.id)}" ${b.fdId === d.id ? "selected" : ""}>${esc(d.holder)} · ${esc(d.bank || "—")} · ${fmtMoneyShort(d.principal)}</option>`).join("")}</select></div>
       <div class="field-row">
         <div class="field"><label>${L3("ऋण रकम", "Loan amount")}</label>
           <input id="lnAmt" class="input amt" inputmode="decimal" value="${b.amount != null ? b.amount : ""}" placeholder="800000"></div>
@@ -8639,9 +9087,7 @@ function quarterInterestCard() {
     const cur = qu.find(r => r.current);
     const netNow = pend.reduce((a, r) => a + r.net, 0);
     // how much of this quarter has already been earned (quarter start → today)
-    const accruedSoFar = monthlyAccrual(d)
-      .filter(r => diffDaysJs(q.from, r.from) >= 0 && diffDaysJs(r.from, today) > 0)
-      .reduce((a, r) => a + r.net, 0);
+    const accruedSoFar = accrueBetween(d, q.from, today).net;
     const nextDue = pend.length ? pend.map(r => r.due).sort((a, b) => diffDaysJs(b, a))[0] : null;
     return { d, pend, cur, netNow, accruedSoFar, nextDue, lifeQuarters: qu.length, paidQuarters: qu.filter(r => r.paid && !r.current).length };
   }).filter(r => r.cur || r.pend.length);
@@ -8670,13 +9116,13 @@ function quarterInterestCard() {
     <div class="qi-list">
       ${rows.map(r => {
         const gap = r.nextDue ? diffDaysJs(today, r.nextDue) : null;
-        return `<div class="qi-row" data-open="${r.d.id}">
+        return `<div class="qi-row" data-open="${esc(r.d.id)}">
           <div class="qi-main"><b>${esc(r.d.holder)}</b>
             <small>${esc(r.d.bank || "—")} · ${t(r.d.payout)} · ${fmtNum(r.d.rate, 2)}% · ${r.paidQuarters}/${r.lifeQuarters} ${L3("त्रैमास भुक्तानी", "quarters paid")}</small></div>
           <div class="qi-amt"><b>${fmtMoney(r.netNow, 0)}</b>
             <small>${r.nextDue ? `${bsShort(r.nextDue)}${gap != null ? " · " + (gap < 0 ? L3(`${toNeDigits(-gap)} दिन ढिलो`, `${-gap}d late`) : L3(`${toNeDigits(gap)} दिन`, `${gap}d`)) : ""}` : L3("भुक्तानी भयो", "paid")}</small></div>
-          <div class="qi-acts" onclick="event.stopPropagation()">
-            <button class="mini-chip" data-qi="${r.d.id}" title="${L3("महिना/त्रैमास विवरण", "month / quarter detail")}">▤</button>
+          <div class="qi-acts" data-stop>
+            <button class="mini-chip" data-qi="${esc(r.d.id)}" title="${L3("महिना/त्रैमास विवरण", "month / quarter detail")}">▤</button>
           </div>
         </div>`;
       }).join("")}
@@ -8684,6 +9130,7 @@ function quarterInterestCard() {
   </section>`;
 }
 function wireQuarterInterest(root) {
+  $$(".qi-acts[data-stop]", root).forEach(el => el.onclick = e => e.stopPropagation());
   $$("[data-qi]", root).forEach(b => b.onclick = (e) => {
     e.stopPropagation();
     openPayoutLedger(b.dataset.qi);
@@ -8696,7 +9143,7 @@ function maturedBanner() {
   const pend = enriched().filter(d => d._status === "matured" && !d.resolution && d._mat);
   if (!pend.length) return "";
   const amt = pend.reduce((a, d) => a + d.principal, 0);
-  const oldest = pend.reduce((a, d) => Math.max(a, diffDaysJs(todayBs(), d._mat)), 0);
+  const oldest = pend.reduce((a, d) => Math.max(a, diffDaysJs(d._mat, todayBs())), 0);
   return `<div class="card pm-line">
     <span>⏳</span>
     <div><b>${L3(`${toNeDigits(pend.length)} निक्षेप परिपक्व — ब्याज रोकिएको`,
@@ -8987,19 +9434,22 @@ function describeBackup(parsed) {
    duplicate detection, merge / replace
    =========================================================== */
 
-const IMPORT_STATE = { parsed: null, opts: { dateMode: "auto", profileMap: {}, keepIds: true } };
+const IMPORT_STATE = { parsed: null, mode: "merge", opts: { dateMode: "auto", profileMap: {}, keepIds: true } };
 
 function importBackupFlow() {
   const inp = document.createElement("input");
   inp.type = "file"; inp.accept = "application/json,.json"; inp.style.display = "none";
   document.body.appendChild(inp);
+  inp.addEventListener("cancel", () => inp.remove());
   inp.onchange = async () => {
     const f = inp.files && inp.files[0];
     inp.remove();
     if (!f) return;
     try {
+      if (f.size > 32 * 1024 * 1024) throw new Error("Backup file is larger than 32 MB");
       const txt = await readTextFile(f);
       const raw = JSON.parse(txt.replace(/^\ufeff/, ""));
+      if (raw && raw.encrypted) { await restoreEncrypted(raw, f.name); return; }
       openImportPreview(raw, f.name);
     } catch (e) {
       toast("फाइल पढ्न सकिएन / Could not read the file: " + e.message, { type: "error" });
@@ -9016,6 +9466,7 @@ function importDuplicates(deposits) {
 
 function openImportPreview(raw, filename) {
   // reset per import
+  IMPORT_STATE.mode = "merge";
   IMPORT_STATE.opts = { dateMode: "auto", profileMap: {}, keepIds: true };
   const redraw = () => {
     let parsed;
@@ -9070,11 +9521,11 @@ function openImportPreview(raw, filename) {
 
       <div class="imp-block">
         <div class="imp-block-head"><b>${L("के गर्ने?", "What should happen?")}</b></div>
-        <label class="radio"><input type="radio" name="imode" value="merge" checked>
+        <label class="radio"><input type="radio" name="imode" value="merge" ${IMPORT_STATE.mode === "merge" ? "checked" : ""}>
           <span><b>${L("गाभ्ने (Merge)", "Merge")}</b><small>${L("नयाँ थप्ने, दोहोरिएका भए अद्यावधिक गर्ने", "Add new ones, update duplicates")}</small></span></label>
-        <label class="radio"><input type="radio" name="imode" value="append">
+        <label class="radio"><input type="radio" name="imode" value="append" ${IMPORT_STATE.mode === "append" ? "checked" : ""}>
           <span><b>${L("थप्ने मात्र (Append)", "Append only")}</b><small>${L("सबै नयाँ प्रविष्टि बनाउने", "Always create new entries")}</small></span></label>
-        <label class="radio"><input type="radio" name="imode" value="replace">
+        <label class="radio"><input type="radio" name="imode" value="replace" ${IMPORT_STATE.mode === "replace" ? "checked" : ""}>
           <span><b>${L("पुनःस्थापना (Replace)", "Replace everything")}</b><small>${L("हालको डाटा मेटेर ब्याकअप राख्ने", "Erase current data, keep the backup")}</small></span></label>
         ${dupCount ? `<p class="hint inline warn">⚠ ${fmtNum(dupCount)} ${L("प्रविष्टि पहिले नै छन् (उही नाम, बैंक, साँवा, दर, सुरु मिति)", "entries already exist (same holder, bank, principal, rate, start)")}</p>` : ""}
       </div>
@@ -9086,7 +9537,7 @@ function openImportPreview(raw, filename) {
             <div class="imp-pmain">
               <b>${esc(dep.holder)}</b>
               <small>${esc(dep.bank || "—")}</small>
-              <span>${fmtMoney(dep.principal, 0)} · ${fmtNum(dep.rate, 2)}% · ${bsKeyToShort(dep.startDate)} → ${bsKeyToShort(dep.maturityDate)}</span>
+              <span>${fmtMoney(dep.principal, 0)} · ${fmtNum(dep.rate, 2)}% · ${esc(bsKeyToShort(dep.startDate))} → ${esc(bsKeyToShort(dep.maturityDate))}</span>
             </div>
             ${isDup ? `<span class="chip matured">${L("दोहोरो", "dup")}</span>` : `<span class="chip active">${L("नयाँ", "new")}</span>`}
           </div>`).join("")}</div>
@@ -9101,7 +9552,8 @@ function openImportPreview(raw, filename) {
 
     const w = Modal.open(html, { title: "⤒ " + t("backup") + " → " + t("app"), size: "md", sub: L("अर्को एपको ब्याकअप यहाँ पढ्न मिल्छ", "Backups from other FD apps can be imported here") });
 
-    $$("[data-dm]", w).forEach(b => b.onclick = () => { IMPORT_STATE.opts.dateMode = b.dataset.dm; Modal.close(); setTimeout(redraw, 120); });
+    $$("input[name=imode]", w).forEach(r => r.onchange = () => { if (r.checked) IMPORT_STATE.mode = r.value; });
+    $$("[data-dm]", w).forEach(b => b.onclick = () => { IMPORT_STATE.opts.dateMode = b.dataset.dm; redraw(); });
     $$("[data-prof]", w).forEach(inp => inp.onchange = () => {
       const mapped = inp.value.trim() || inp.dataset.prof;
       IMPORT_STATE.opts.profileMap[inp.dataset.prof] = mapped;
@@ -9145,35 +9597,83 @@ async function runImport(parsed, mode) {
     if (copy.source && copy.source.profile && map[copy.source.profile]) copy.holder = cleanStr(map[copy.source.profile], 200);
     return copy;
   });
-  const ops = [], attachments = (parsed.certificates || []).map(sanitizeAttachment).filter(Boolean);
+  const ops = [];
+  let attachments = (parsed.certificates || []).map(sanitizeAttachment).filter(Boolean);
   let toWrite = [], nextDeps, added = 0, updated = 0;
+  let clearedAux = false;
   if (mode === "replace") {
     ops.push({ type: "deposits.clear" }, { type: "attachments.clear" });
+    ["receipts", "loans", "rateQuotes", "tdsCerts", "trash", "interestRuns", "calcScenarios"].forEach(k =>
+      ops.push({ type: "kv.set", key: k, value: [] }));
+    ops.push({ type: "kv.set", key: "brand", value: {} },
+             { type: "kv.set", key: "memory", value: null },
+             { type: "kv.set", key: "aiBench", value: null },
+             { type: "kv.set", key: "taxRates", value: { ...TAX_DEFAULTS } },
+             { type: "kv.set", key: "lastExport", value: null });
+    clearedAux = true;
     toWrite = clean.slice();
     nextDeps = clean.slice();
     added = clean.length;
   } else if (mode === "append") {
-    const fresh = clean.map(d => normalizeDep({ ...d, id: uid(), createdAt: new Date().toISOString() }));
+    const depIdMap = new Map();
+    const attIdMap = new Map();
+    const nowIso = new Date().toISOString();
+    const fresh = clean.map(d => {
+      const newDepId = uid();
+      depIdMap.set(d.id, newDepId);
+      const certs = Array.isArray(d.certificates) ? d.certificates.map(c => {
+        if (!c || typeof c !== "object") return c;
+        const newAttId = "att_" + uid();
+        if (c.id) attIdMap.set(c.id, newAttId);
+        return { ...c, id: newAttId };
+      }) : [];
+      return normalizeDep({ ...d, id: newDepId, certificates: certs, createdAt: nowIso });
+    });
+    attachments = attachments.map(a => {
+      const newId = attIdMap.get(a.id) || ("att_" + uid());
+      const newDepId = depIdMap.get(a.depositId) || a.depositId;
+      return { ...a, id: newId, depositId: newDepId };
+    });
     toWrite = fresh;
     nextDeps = [...fresh, ...S.deps];
     added = fresh.length;
   } else {
     const byKey = new Map(S.deps.map(d => [naturalKey(d), d]));
-    toWrite = clean.map(d => {
-      const existing = byKey.get(naturalKey(d)) || S.deps.find(x => x.source && d.source && x.source.id && x.source.id === d.source.id);
+    const bySrcId = new Map();
+    S.deps.forEach(x => { if (x.source && x.source.id) bySrcId.set(x.source.id, x); });
+    const writtenById = new Map();
+    clean.forEach(d => {
+      const nk = naturalKey(d);
+      const srcId = d.source && d.source.id;
+      const existing = byKey.get(nk) || (srcId ? bySrcId.get(srcId) : null);
       if (existing) {
-        updated++;
-        return normalizeDep({ ...existing, ...d, id: existing.id, createdAt: existing.createdAt });
+        const merged = normalizeDep({ ...existing, ...d, id: existing.id, createdAt: existing.createdAt });
+        if (!writtenById.has(existing.id)) updated++;
+        writtenById.set(existing.id, merged);
+        byKey.set(nk, merged);
+        if (srcId) bySrcId.set(srcId, merged);
+      } else {
+        added++;
+        writtenById.set(d.id, d);
+        byKey.set(nk, d);
+        if (srcId) bySrcId.set(srcId, d);
       }
-      added++;
-      return d;
     });
+    toWrite = [...writtenById.values()];
     nextDeps = mergeById(S.deps, toWrite);
   }
   ops.push({ type: "deposits.putMany", value: toWrite });
   attachments.forEach(a => ops.push({ type: "attachments.put", value: a }));
   await Store.commit(ops);
   S.deps = nextDeps;
+  if (clearedAux) {
+    S.receipts = []; S.loans = []; S.rateQuotes = []; S.tdsCerts = [];
+    S.trash = []; S.interestRuns = []; S.calcScenarios = [];
+    S.brand = {}; S.memory = null; S.aiBench = null;
+    S.taxRates = { ...TAX_DEFAULTS }; S.lastExport = null;
+    S.calcHub.selectedScenarioId = null;
+    aiApplyBenchmark(null);
+  }
   await logAudit("import", `${added} added, ${updated} updated (${parsed.meta.detected})`);
   render();
   toast(`⤒ ${L("आयात सम्पन्न", "Import complete")} · ${fmtNum(added)} ${L("नयाँ", "new")}${updated ? ", " + fmtNum(updated) + " " + L("अद्यावधिक", "updated") : ""}${attachments.length ? " · " + fmtNum(attachments.length) + " 📎" : ""}`, { type: "success", duration: 5200 });
@@ -9191,14 +9691,19 @@ async function openCertificates(depId) {
   if (!list.length) { toast(LANG === "ne" ? "कुनै प्रमाणपत्र छैन — सम्पादन फारमबाट थप्नुहोस्" : "No certificates — add one from the edit form"); return; }
   const cards = await Promise.all(list.map(async c => {
     const a = await Store.attachGet(c.id);
-    const b64 = a ? safeBase64(a.b64) : "";
-    const src = b64 ? `data:${safeMimeType(a.mime)};base64,${b64}` : "";
+    const payload = a ? safeBase64(a.b64) : "";
+    const mime = a ? safeMimeType(a.mime) : "";
+    const isImg = mime.startsWith("image/") && mime !== "image/svg+xml";
+    const src = payload && isImg ? `data:${mime};base64,${payload}` : "";
+    const thumb = src
+      ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy">`
+      : (payload ? `<div class="cert-missing cert-doc">${mime === "application/pdf" ? "PDF" : "FILE"}</div>` : `<div class="cert-missing">?</div>`);
     return `<figure class="cert-card">
-      ${src ? `<img src="${esc(src)}" alt="${esc(c.name)}" loading="lazy">` : `<div class="cert-missing">?</div>`}
+      ${thumb}
       <figcaption><b>${esc(c.name)}</b><small>${Math.round((c.size || 0) / 1024)} KB</small>
         <div class="cert-actions">
-          <button class="btn ghost sm" data-certsave="${c.id}">⤓ ${LANG === "ne" ? "डाउनलोड" : "Download"}</button>
-          <button class="btn ghost sm" data-certdel="${c.id}">🗑</button>
+          <button class="btn ghost sm" data-certsave="${esc(c.id)}">⤓ ${LANG === "ne" ? "डाउनलोड" : "Download"}</button>
+          <button class="btn ghost sm" data-certdel="${esc(c.id)}">🗑</button>
         </div>
       </figcaption></figure>`;
   }));
@@ -9210,17 +9715,22 @@ async function openCertificates(depId) {
         if (!a) return;
         const payload = safeBase64(a.b64);
         if (!payload) { toast("Invalid attachment", { type: "error" }); return; }
-        const bin = atob(payload); const arr = new Uint8Array(bin.length);
+        let bin;
+        try { bin = atob(payload); }
+        catch (_) { toast("Invalid attachment", { type: "error" }); return; }
+        const arr = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
         downloadBlob(new Blob([arr], { type: safeMimeType(a.mime) }), a.name);
       });
       $$("[data-certdel]", w).forEach(b => b.onclick = async () => {
         const id = b.dataset.certdel;
-        dep.certificates = (dep.certificates || []).filter(c => c.id !== id);
+        const nextCerts = (dep.certificates || []).filter(c => c.id !== id);
+        const updatedDep = { ...dep, certificates: nextCerts };
         await Store.commit([
           { type: "attachments.remove", id },
-          { type: "deposits.put", value: dep }
+          { type: "deposits.put", value: updatedDep }
         ]);
+        dep.certificates = nextCerts;
         Modal.close(); setTimeout(() => openCertificates(depId), 150);
       });
     }
@@ -9228,18 +9738,19 @@ async function openCertificates(depId) {
 }
 
 /** Attach a certificate image/PDF to a deposit from the form */
-function attachCertificateFile(file, dep, onDone) {
+function attachCertificateFile(file, dep, onDone, opts) {
   if (!file) return;
   if (file.size > 4 * 1024 * 1024) { toast("4 MB भन्दा सानो फाइल राख्नुहोस्", { type: "error" }); return; }
+  const defer = !!(opts && opts.deferStore);
   const rd = new FileReader();
   rd.onload = async () => {
     const b64 = String(rd.result).split(",")[1] || "";
     const id = "att_" + uid();
     const att = sanitizeAttachment({ id, depositId: dep.id, name: file.name, mime: file.type || "application/octet-stream", size: file.size, b64 });
     if (!att) { toast("Could not read the attachment", { type: "error" }); return; }
-    await Store.attachPut(att);
+    if (!defer) await Store.attachPut(att);
     dep.certificates = [...(dep.certificates || []), { id, name: att.name, mime: att.mime, size: att.size }];
-    if (onDone) onDone(dep.certificates);
+    if (onDone) onDone(dep.certificates, att);
   };
   rd.readAsDataURL(file);
 }
@@ -9247,9 +9758,9 @@ function attachCertificateFile(file, dep, onDone) {
 /* ===========================================================
    Export / backup / restore / audit
    =========================================================== */
-async function backupJson() {
-  const atts = await Store.attachAll().catch(() => []);
-  const runs = await Store.kvGet("interestRuns", []);
+async function buildBackupData({ includeBlobs = true } = {}) {
+  const atts = includeBlobs ? await Store.attachAll().catch(() => []) : [];
+  const runs = await Store.kvGet("interestRuns", []).catch(() => []);
   // profiles keeping the imported grouping intact, so a re-import stays organised
   const profileMap = {};
   S.deps.forEach(d => {
@@ -9264,10 +9775,9 @@ async function backupJson() {
       status: d.status, notes: d.notes, tags: d.tags, certificates: d.certificates || []
     });
   });
-  const payload = {
+  const brand = S.brand || {};
+  return {
     app: "FD Manager", appVersion: 3,
-    exportedAt: new Date().toISOString(),
-    exportedBs: bsKey(todayBs().y, todayBs().m, todayBs().d),
     developer: "Santosh Phuyal",
     settings: { lang: S.lang, num: S.num, accent: S.accent, memory: S.memory },
     count: S.deps.length,
@@ -9281,13 +9791,25 @@ async function backupJson() {
     rateQuotes: S.rateQuotes || [],
     tdsCerts: S.tdsCerts || [],
     trash: S.trash || [],
-    brand: S.brand || {},
+    brand: includeBlobs ? brand : { ...brand, logo: "" },
+    taxRates: S.taxRates || { ...TAX_DEFAULTS },
     aiBench: S.aiBench || null,
     templates: []
   };
+}
+
+async function backupJson() {
+  const data = await buildBackupData({ includeBlobs: true });
+  const atts = data.attachments || [];
+  const payload = {
+    app: data.app, appVersion: data.appVersion,
+    exportedAt: new Date().toISOString(),
+    exportedBs: bsKey(todayBs().y, todayBs().m, todayBs().d),
+    ...data
+  };
   downloadText(JSON.stringify(payload), `fd-manager-backup-${stamp()}.json`, "application/json");
   S.lastExport = new Date().toISOString();
-  Store.kvSet("lastExport", S.lastExport);
+  Store.kvSet("lastExport", S.lastExport).catch(() => {});
   logAudit("backup", `${S.deps.length} deposits`);
   toast(t("backup") + " ⤓ " + fmtNum(S.deps.length) + " " + t("fdCount") + (atts.length ? " · 📎 " + fmtNum(atts.length) : ""), { type: "success" });
 }
@@ -9303,10 +9825,14 @@ function buildBackupCommit(data, list, mode) {
       ops.push({ type: "kv.set", key: k, value: [] }));
     ops.push({ type: "kv.set", key: "brand", value: {} },
              { type: "kv.set", key: "memory", value: null },
+             { type: "kv.set", key: "aiBench", value: null },
+             { type: "kv.set", key: "taxRates", value: { ...TAX_DEFAULTS } },
              { type: "kv.set", key: "lastExport", value: null });
     next.receipts = []; next.loans = []; next.rateQuotes = [];
-    next.tdsCerts = []; next.trash = []; next.brand = {};
-    next.memory = null; next.lastExport = null; next.calcScenarios = [];
+    next.tdsCerts = []; next.trash = []; next.interestRuns = [];
+    next.brand = {}; next.memory = null; next.aiBench = null;
+    next.taxRates = { ...TAX_DEFAULTS }; next.lastExport = null;
+    next.calcScenarios = [];
     next.deps = unique.slice();
   } else {
     next.deps = mergeById(S.deps, unique);
@@ -9339,25 +9865,43 @@ function buildBackupCommit(data, list, mode) {
       if (sa) ops.push({ type: "attachments.put", value: sa });
     }
   }
-  if (data.brand && typeof data.brand === "object") {
-    next.brand = sanitizeBrand(replace ? data.brand : { ...(S.brand || {}), ...data.brand });
+  const settings = sanitizeSettings(data.settings);
+  const rawBrand = (data.brand && typeof data.brand === "object") ? data.brand : settings.brand;
+  if (rawBrand) {
+    next.brand = sanitizeBrand(replace ? rawBrand : { ...(S.brand || {}), ...rawBrand });
     ops.push({ type: "kv.set", key: "brand", value: next.brand });
   }
-  const settings = sanitizeSettings(data.settings);
+  const tax = sanitizeTaxRates(data.taxRates);
+  if (tax) {
+    next.taxRates = tax;
+    ops.push({ type: "kv.set", key: "taxRates", value: tax });
+  }
+  if (data.aiBench === null && replace) {
+    next.aiBench = null;
+  } else if (data.aiBench && typeof data.aiBench === "object") {
+    const bench = sanitizeBenchmark(data.aiBench);
+    if (bench) {
+      next.aiBench = bench;
+      ops.push({ type: "kv.set", key: "aiBench", value: bench });
+    }
+  }
   if (settings.memory) {
     next.memory = settings.memory;
     ops.push({ type: "kv.set", key: "memory", value: settings.memory });
   }
-  if (settings.lang) {
-    next.lang = settings.lang; next.num = settings.num || "en";
-    ops.push({ type: "kv.set", key: "prefs", value: { lang: next.lang, num: next.num, accent: S.accent } });
+  if (settings.lang || settings.num || settings.accent) {
+    next.lang = settings.lang || S.lang;
+    next.num = settings.num || (settings.lang ? "en" : S.num);
+    next.accent = settings.accent || S.accent;
+    ops.push({ type: "kv.set", key: "prefs", value: { lang: next.lang, num: next.num, accent: next.accent } });
   }
   return { ops, next };
 }
 function applyBackupState(next) {
   Object.assign(S, next);
+  if ("aiBench" in next) aiApplyBenchmark(next.aiBench);
   if (next.calcScenarios) S.calcHub.selectedScenarioId = null;
-  if (next.lang) applyLang();
+  if (next.lang || next.num) applyLang();
   renderShell(); render();
 }
 
@@ -9366,12 +9910,13 @@ function restoreJson() {
   inp.type = "file"; inp.accept = "application/json,.json";
   inp.style.display = "none";
   document.body.appendChild(inp);
+  inp.addEventListener("cancel", () => inp.remove());
   inp.onchange = async () => {
     const f = inp.files && inp.files[0];
     inp.remove();
     if (!f) return;
     try {
-      if (f.size > 25 * 1024 * 1024) throw new Error("Backup file is larger than 25 MB");
+      if (f.size > 32 * 1024 * 1024) throw new Error("Backup file is larger than 32 MB");
       const txt = await readTextFile(f);
       const data = JSON.parse(txt.replace(/^\ufeff/, ""));
       if (data && data.encrypted) { await restoreEncrypted(data, f.name); return; }
@@ -9392,6 +9937,7 @@ function restoreJson() {
       });
       if (!choice) return;
       const finalMode = choice === "replace" ? "replace" : "merge";
+      S.interestRuns = await Store.kvGet("interestRuns", []).catch(() => S.interestRuns || []);
       const list = arr.map(normalizeDep);
       const { ops, next } = buildBackupCommit(data, list, finalMode);
       await Store.commit(ops);
@@ -9555,24 +10101,296 @@ async function logAudit(type, detail, diff) {
   if (diff && diff.length) e.diff = diff;
   try { await Store.auditAdd(e); S.audit.unshift({ ...e, id: Date.now() }); if (S.audit.length > 200) S.audit.pop(); } catch (err) { }
 }
-async function showAudit() {
-  go("auditlog"); return;
-  const rows = (await Store.auditAll()).reverse().slice(0, 100);
-  Modal.open(`<div class="audit-list">${rows.length ? rows.map(r => `
-      <div class="audit-row"><div class="aud-ico">${({ add: "＋", edit: "✎", delete: "🗑", bulk_delete: "🗑", bulk_edit: "✎", restore: "⤒", backup: "⤓", export_csv: "⤓", export_xlsx: "⤓", print_list: "⎙", smart_add: "✨", pin: "🔒" }[r.type] || "•")}</div>
-      <div><b>${esc(r.type)}</b><span>${esc(r.detail || "")}</span></div>
-      <small>${formatBs(...r.bs.split("-").map(Number), "short")} ${new Date(r.ts).toTimeString().slice(0, 5)}</small></div>`).join("") : `<p class="muted pad center">—</p>`}</div>`, { title: t("audit"), size: "sm", sheet: true, footer: `<button class="btn ghost sm" id="aClear">${t("clearAll")}</button>` ,
-    onMount(w) { $("#aClear", w).onclick = async () => { await Store.auditClear(); S.audit = []; Modal.close(); toast("✓"); }; } });
-}
-
 /* ===========================================================
    Settings + PIN lock
    =========================================================== */
-/** true inside the Tauri desktop shell (its shim reports platform() === "desktop") */
-function isDesktopShell() {
-  try { return !!(window.AndroidHost && window.AndroidHost.platform && window.AndroidHost.platform() === "desktop"); }
-  catch (e) { return false; }
+let DesktopBackupBridge = null;
+let AUTO_BACKUP_CTRL = null;
+
+function formatAutoBackupBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+  return Math.max(0.1, n / 1024).toFixed(1) + " KB";
 }
+
+function formatAutoBackupTime(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString();
+  } catch (_err) {
+    return "";
+  }
+}
+
+function formatAutoBackupStatus(st) {
+  const cfg = st.config;
+  if (st.running) {
+    return { cls: "muted", title: L3("ब्याकअप हुँदैछ…", "Backing up…"), detail: L3("कृपया पर्खनुहोस्", "Please wait") };
+  }
+  const lastAt = formatAutoBackupTime(cfg.lastBackupAt);
+  const checkedAt = formatAutoBackupTime(cfg.lastCheckedAt);
+  const loc = cfg.destination === "folder"
+    ? (st.dir || cfg.lastLocation || L3("सिंक फोल्डर", "Sync folder"))
+    : (cfg.destination === "android" ? st.androidLocation : L3("डाउनलोड", "Downloads"));
+
+  if (cfg.lastStatus === "error") {
+    return {
+      cls: "err",
+      title: L3("पछिल्लो स्वतः ब्याकअप असफल भयो", "Last automatic backup failed"),
+      detail: (cfg.lastError || L3("अज्ञात त्रुटि", "Unknown error")) + (lastAt ? " · " + L3("अघिल्लो सफल", "Last saved") + ": " + lastAt : "")
+    };
+  }
+  if (cfg.lastStatus === "needs_folder" || (cfg.enabled && cfg.destination === "folder" && st.dirLoaded && !st.dir)) {
+    return {
+      cls: "warn",
+      title: L3("ब्याकअप फोल्डर छानिएको छैन", "No backup folder chosen"),
+      detail: L3("तल \"फोल्डर छान्नुहोस्\" थिचेर Dropbox वा Google Drive सिंक फोल्डर छान्नुहोस्।", "Click \"Choose folder\" below to pick a Dropbox or Google Drive sync folder.")
+    };
+  }
+  if (cfg.lastStatus === "ok" && lastAt) {
+    const parts = [];
+    if (cfg.lastFilename) parts.push(cfg.lastFilename);
+    if (cfg.lastBytes) parts.push(formatAutoBackupBytes(cfg.lastBytes));
+    parts.push(loc);
+    if (cfg.lastOmittedBlobs) {
+      parts.push(cfg.lastOmittedCount
+        ? L3(`${fmtNum(cfg.lastOmittedCount)} संलग्न फाइल बिना (>32 MB)`, `without ${cfg.lastOmittedCount} attachments (>32 MB)`)
+        : L3("संलग्न फाइल बिना (>32 MB)", "without attachments (>32 MB)"));
+    }
+    if (cfg.lastPruned > 0) {
+      parts.push(L3(`${fmtNum(cfg.lastPruned)} पुरानो हटाइयो`, `pruned ${cfg.lastPruned} old`));
+    }
+    return {
+      cls: cfg.lastOmittedBlobs ? "warn" : "",
+      title: L3("पछिल्लो स्वतः ब्याकअप", "Last auto-backup") + ": " + lastAt,
+      detail: parts.join(" · ")
+    };
+  }
+  if (cfg.lastStatus === "unchanged") {
+    return {
+      cls: "",
+      title: L3("डाटा परिवर्तन भएको छैन — छोडियो", "Up to date — no changes since last backup"),
+      detail: (lastAt ? L3("पछिल्लो बचत", "Last saved") + ": " + lastAt : "") + (checkedAt ? (lastAt ? " · " : "") + L3("जाँच", "Checked") + ": " + checkedAt : "")
+    };
+  }
+  if (cfg.lastStatus === "skipped_empty") {
+    return {
+      cls: "muted",
+      title: L3("ब्याकअप गर्न डाटा छैन", "No data to back up yet"),
+      detail: L3("कम्तीमा एउटा निक्षेप वा परिदृश्य थपेपछि स्वतः ब्याकअप हुनेछ।", "Automatic backups will run once you add a deposit or scenario.")
+    };
+  }
+  return {
+    cls: "muted",
+    title: cfg.enabled
+      ? L3("स्वतः ब्याकअप सक्रिय छ", "Automatic backup enabled")
+      : L3("स्वतः ब्याकअप बन्द छ", "Automatic backup is off"),
+    detail: cfg.enabled
+      ? L3(`लक्ष्य: ${loc} · पछिल्ला ${fmtNum(cfg.keep)} प्रति राखिन्छ`, `Destination: ${loc} · keeps last ${cfg.keep} auto-backups`)
+      : L3("तपाईंको डाटा आवधिक रूपमा JSON फाइलमा स्वतः बचत गर्न खोल्नुहोस्।", "Turn on to periodically save a timestamped JSON snapshot of all app data.")
+  };
+}
+
+function renderAutoBackupCard() {
+  const ctrl = AUTO_BACKUP_CTRL;
+  if (!ctrl) return "";
+  const st = ctrl.getState();
+  const cfg = st.config;
+  const info = formatAutoBackupStatus(st);
+  const isDesktop = st.platform === "tauri";
+  const isAndroid = st.platform === "android";
+  const showFolder = isDesktop || cfg.destination === "folder";
+  const folderText = st.dir
+    ? esc(st.dir)
+    : (isDesktop && !st.dirLoaded ? L3("लोड हुँदैछ…", "Loading…") : L3("कुनै फोल्डर छानिएको छैन", "No folder selected"));
+  const intervals = [
+    [30, L3("हरेक ३० मिनेट", "Every 30 min")],
+    [60, L3("हरेक घण्टा", "Hourly")],
+    [360, L3("हरेक ६ घण्टा", "Every 6 hours")],
+    [1440, L3("दैनिक (२४ घण्टा)", "Daily")]
+  ];
+  const destOptions = [];
+  if (isDesktop) {
+    destOptions.push(`<option value="folder" ${cfg.destination === "folder" ? "selected" : ""}>${L3("सिंक फोल्डर (डेस्कटप)", "Sync folder (desktop)")}</option>`);
+  }
+  if (isAndroid) {
+    destOptions.push(`<option value="android" ${cfg.destination === "android" ? "selected" : ""}>${esc(st.androidLocation)}</option>`);
+  }
+  destOptions.push(`<option value="download" ${cfg.destination === "download" ? "selected" : ""}>${L3("ब्राउजर डाउनलोड", "Browser download")}</option>`);
+  if (!isDesktop) {
+    destOptions.push(`<option value="folder" disabled>${L3("सिंक फोल्डर (डेस्कटप एप मात्र)", "Sync folder (desktop app only)")}</option>`);
+  }
+  const destHint = isDesktop
+    ? L3("Dropbox वा Google Drive for desktop को सिंक फोल्डर छान्दा क्लाउडमा आफैं अपलोड हुन्छ — लगइन वा API key चाहिँदैन।", "Point to a Dropbox or Google Drive for desktop sync folder so it uploads automatically — no sign-in or API keys.")
+    : (isAndroid
+      ? L3(`फाइलहरू सिधै ${st.androidLocation} मा स्वतः बचत हुन्छन्।`, `Files are saved silently to ${st.androidLocation}.`)
+      : L3("साधारण ब्राउजरमा डाउनलोड फोल्डरमा फाइल झर्छ; पुराना फाइल स्वतः हटाउन मिल्दैन।", "In a plain browser, files save via download; older downloads are not auto-deleted."));
+
+  return `
+  <section class="card" id="autoBackupCard">
+    <div class="card-head">
+      <h3>⟳ ${L3("स्वतः ब्याकअप", "Automatic backup")}</h3>
+      <span class="chip ${cfg.enabled ? "active" : "closed"}" id="abChip">${cfg.enabled ? "ON" : "OFF"}</span>
+    </div>
+    <div class="backup-info ${info.cls}" id="abStatus">
+      <b>${esc(info.title)}</b>
+      <span>${esc(info.detail)}</span>
+    </div>
+    <div class="set-row">
+      <div>
+        <b>${L3("स्वतः ब्याकअप खोल्नुहोस्", "Enable automatic backup")}</b>
+        <small>${L3(`पछिल्ला ${fmtNum(cfg.keep)} स्वतः ब्याकअप राखिन्छ; म्यानुअल ब्याकअप कहिल्यै मेटिँदैन।`, `Keeps the last ${cfg.keep} auto-backups; manual backups are never deleted.`)}</small>
+      </div>
+      <label class="switch-field ab-toggle">
+        <input type="checkbox" id="abEnabled" ${cfg.enabled ? "checked" : ""}>
+        <span id="abEnabledLbl">${cfg.enabled ? L3("खुला", "On") : L3("बन्द", "Off")}</span>
+      </label>
+    </div>
+    <div class="set-row">
+      <div>
+        <b>${L3("अन्तराल", "Interval")}</b>
+        <small>${L3("डाटा नबदलिएमा लेखिँदैन", "Skips writing when data is unchanged")}</small>
+      </div>
+      <select class="select sm" id="abInterval">
+        ${intervals.map(([v, label]) => `<option value="${v}" ${cfg.intervalMin === v ? "selected" : ""}>${label}</option>`).join("")}
+      </select>
+    </div>
+    <div class="set-row">
+      <div>
+        <b>${L3("गन्तव्य", "Destination")}</b>
+        <small>${esc(destHint)}</small>
+      </div>
+      <select class="select sm" id="abDest">
+        ${destOptions.join("")}
+      </select>
+    </div>
+    ${showFolder ? `
+    <div class="set-row" id="abFolderRow" ${cfg.destination === "folder" ? "" : "hidden"}>
+      <div>
+        <b>${L3("सिंक फोल्डर", "Sync folder")}</b>
+        <small><code class="ab-path" id="abFolderPath">${folderText}</code></small>
+      </div>
+    </div>` : ""}
+    <div class="ab-actions">
+      ${isDesktop ? `
+      <button class="btn ghost sm" id="abPickDir" type="button" ${cfg.destination === "folder" ? "" : "hidden"}>📁 ${L3("फोल्डर छान्नुहोस्", "Choose folder")}</button>
+      <button class="btn ghost sm" id="abClearDir" type="button" ${cfg.destination === "folder" ? "" : "hidden"} ${st.dir ? "" : "disabled"}>✕ ${L3("फोल्डर हटाउनुहोस्", "Clear folder")}</button>` : ""}
+      <button class="btn primary sm" id="abRunNow" type="button" ${st.running ? "disabled" : ""}>⟳ ${L3("अहिले ब्याकअप गर्नुहोस्", "Back up now")}</button>
+    </div>
+    <p class="hint">${L3("स्वतः ब्याकअप इन्क्रिप्ट नभएको v3 JSON फाइल हो (पिन ह्यास समावेश हुँदैन)। ३२ MB भन्दा ठूलो भएमा संलग्न फाइल बिना पुनः प्रयास गरिन्छ।", "Auto-backups are plain v3 JSON snapshots (PIN hashes excluded). Snapshots over 32 MB retry without heavy attachments.")}</p>
+  </section>`;
+}
+
+function updateAutoBackupUi(root) {
+  const ctrl = AUTO_BACKUP_CTRL;
+  if (!ctrl) return;
+  const scope = root || (typeof document !== "undefined" ? document : null);
+  const card = scope ? $("#autoBackupCard", scope) : null;
+  if (!card) return;
+  const st = ctrl.getState();
+  const cfg = st.config;
+  const info = formatAutoBackupStatus(st);
+  const chip = $("#abChip", card);
+  if (chip) {
+    chip.className = "chip " + (cfg.enabled ? "active" : "closed");
+    chip.textContent = cfg.enabled ? "ON" : "OFF";
+  }
+  const statusEl = $("#abStatus", card);
+  if (statusEl) {
+    statusEl.className = "backup-info" + (info.cls ? " " + info.cls : "");
+    statusEl.innerHTML = `<b>${esc(info.title)}</b><span>${esc(info.detail)}</span>`;
+  }
+  const enabledEl = $("#abEnabled", card);
+  if (enabledEl) enabledEl.checked = cfg.enabled;
+  const enabledLbl = $("#abEnabledLbl", card);
+  if (enabledLbl) enabledLbl.textContent = cfg.enabled ? L3("खुला", "On") : L3("बन्द", "Off");
+  const intervalEl = $("#abInterval", card);
+  if (intervalEl) intervalEl.value = String(cfg.intervalMin);
+  const destEl = $("#abDest", card);
+  if (destEl) destEl.value = cfg.destination;
+  const isFolder = cfg.destination === "folder";
+  const folderRow = $("#abFolderRow", card);
+  if (folderRow) folderRow.hidden = !isFolder;
+  const folderPath = $("#abFolderPath", card);
+  if (folderPath) {
+    folderPath.textContent = st.dir || (st.platform === "tauri" && !st.dirLoaded
+      ? L3("लोड हुँदैछ…", "Loading…")
+      : L3("कुनै फोल्डर छानिएको छैन", "No folder selected"));
+  }
+  const pickBtn = $("#abPickDir", card);
+  if (pickBtn) pickBtn.hidden = !isFolder;
+  const clearBtn = $("#abClearDir", card);
+  if (clearBtn) {
+    clearBtn.hidden = !isFolder;
+    clearBtn.disabled = !st.dir || st.running;
+  }
+  const runBtn = $("#abRunNow", card);
+  if (runBtn) runBtn.disabled = st.running;
+}
+
+function wireAutoBackupCard(view) {
+  const ctrl = AUTO_BACKUP_CTRL;
+  if (!ctrl) return;
+  const enabledEl = $("#abEnabled", view);
+  if (enabledEl) enabledEl.onchange = e => {
+    ctrl.setEnabled(Boolean(e.target.checked));
+    updateAutoBackupUi(view);
+  };
+  const intervalEl = $("#abInterval", view);
+  if (intervalEl) intervalEl.onchange = e => {
+    ctrl.setIntervalMin(Number(e.target.value));
+    updateAutoBackupUi(view);
+  };
+  const destEl = $("#abDest", view);
+  if (destEl) destEl.onchange = e => {
+    ctrl.setDestination(e.target.value);
+    updateAutoBackupUi(view);
+  };
+  const pickBtn = $("#abPickDir", view);
+  if (pickBtn) pickBtn.onclick = async () => {
+    try {
+      const picked = await ctrl.pickDir();
+      if (picked) toast(L3("ब्याकअप फोल्डर सुरक्षित गरियो", "Backup folder saved"), { type: "success" });
+    } catch (err) {
+      toast((err && err.message) ? err.message : String(err), { type: "error" });
+    }
+    updateAutoBackupUi(view);
+  };
+  const clearBtn = $("#abClearDir", view);
+  if (clearBtn) clearBtn.onclick = async () => {
+    try {
+      await ctrl.clearDir();
+      toast(L3("ब्याकअप फोल्डर हटाइयो", "Backup folder cleared"), { type: "info" });
+    } catch (err) {
+      toast((err && err.message) ? err.message : String(err), { type: "error" });
+    }
+    updateAutoBackupUi(view);
+  };
+  const runBtn = $("#abRunNow", view);
+  if (runBtn) runBtn.onclick = async () => {
+    updateAutoBackupUi(view);
+    const res = await ctrl.run({ manual: true });
+    updateAutoBackupUi(view);
+    if (res && res.ok && !res.skipped) {
+      toast(
+        L3("स्वतः ब्याकअप सुरक्षित भयो", "Backup saved") + " · " + res.filename
+          + (res.omittedBlobs ? " (" + L3("संलग्न फाइल बिना", "without attachments") + ")" : ""),
+        { type: res.omittedBlobs ? "info" : "success" }
+      );
+    } else if (res && res.reason === "needs_folder") {
+      toast(L3("पहिले ब्याकअप फोल्डर छान्नुहोस्", "Choose a backup folder first"), { type: "error" });
+    } else if (res && !res.ok) {
+      toast(L3("ब्याकअप असफल भयो: ", "Backup failed: ") + (res.error || "error"), { type: "error" });
+    }
+  };
+  const st = ctrl.getState();
+  if (st.platform === "tauri" && !st.dirLoaded) {
+    ctrl.refreshDir().then(() => updateAutoBackupUi(view)).catch(() => {});
+  }
+}
+
 function renderSettings(view) {
   const lastExp = S.lastExport ? new Date(S.lastExport) : null;
   const daysSince = lastExp ? Math.floor((Date.now() - lastExp.getTime()) / 86400000) : null;
@@ -9584,7 +10402,7 @@ function renderSettings(view) {
       <div class="pc-logo">FD</div>
       <div class="pc-txt"><b>${t("app")}</b><span>${t("tagline")}</span>
         <small>${t("developedBy")} <b>Santosh Phuyal</b></small></div>
-      <div class="pc-badge">v1.4</div>
+      <div class="pc-badge">v${esc(APP_VERSION)}</div>
     </div>
   </div>
 
@@ -9610,12 +10428,6 @@ function renderSettings(view) {
         ${Object.keys(ACCENTS).map(k => `<button class="sw ${S.accent === k ? "on" : ""}" data-accent="${k}" style="background:${ACCENTS[k].grad}" aria-label="${k}"></button>`).join("")}
       </div>
     </div>
-    ${(isDesktopShell() || window.__FDM__) ? `
-    <div class="set-row" id="autoStartRow">
-      <div><b>${LANG === "ne" ? "विन्डोज सुरुवातमा" : "Start with Windows"}</b>
-        <small>${LANG === "ne" ? "विन्डोज खुल्दा यो app पनि खुल्छ" : "FD Manager opens when Windows starts"}</small></div>
-      <button class="btn ghost sm" id="autoStartBtn" data-on="0">OFF</button>
-    </div>` : ""}
   </section>
 
   <section class="card">
@@ -9649,12 +10461,13 @@ function renderSettings(view) {
     </div>
     <div class="btn-grid">
       <button class="btn primary" id="bBackup">⤓ ${t("backup")}</button>
+      <button class="btn ghost" id="bEncBackup">🔐 ${L3("इन्क्रिप्टेड ब्याकअप", "Encrypted backup")}</button>
       <button class="btn ghost" id="bRestore">⤒ ${t("restore")}</button>
       <button class="btn ghost" id="bImport">⤒ ${t("importBackup")}</button>
       <button class="btn ghost" id="bRun">∑ ${t("interestRun")}</button>
       <button class="btn ghost" id="bMat">⚑ ${t("maturity")}</button>
       <button class="btn ghost" id="bAI">✨ ${t("insights")}</button>
-      <button class="btn ghost" id="bRec">₹ ${L3("ब्याज मिलान", "Reconciliation")}</button>
+      <button class="btn ghost" id="bRec">₨ ${L3("ब्याज मिलान", "Reconciliation")}</button>
       <button class="btn ghost" id="bVar">≠ ${L3("फरक जाँच", "Variance")}</button>
       <button class="btn ghost" id="bAud">🕘 ${L3("लेखापरीक्षण लग", "Audit trail")}</button>
       <button class="btn ghost" id="bBin">🗑 ${L3("रद्दी टोकरी", "Recycle bin")}</button>
@@ -9663,10 +10476,11 @@ function renderSettings(view) {
       <button class="btn ghost" id="bXls">▩ ${t("excel")}</button>
       <button class="btn ghost" id="bCsv">▤ ${t("csv")}</button>
       <button class="btn ghost" id="bPdf">⎙ ${t("pdf")}</button>
-      <button class="btn ghost" id="bAudit">🕘 ${t("audit")}</button>
     </div>
     <p class="hint">${LANG === "ne" ? "ब्याकअप फाइलमा सबै निक्षेप रहन्छ — यसलाई इमेल, गुगल ड्राइभ वा मेमोरी कार्डमा राख्नुहोस्।" : "The backup file contains every deposit — keep it in email, Drive or an SD card."}</p>
   </section>
+
+  ${renderAutoBackupCard()}
 
   <section class="card">
     <div class="card-head"><h3>▤ ${LANG === "ne" ? "डाटा" : "Data"}</h3></div>
@@ -9685,8 +10499,8 @@ function renderSettings(view) {
     <div class="card-head"><h3>% ${LANG === "ne" ? "कर (टीडीएस) दर" : "Tax (TDS) rates"}</h3>
       <span class="chip soft">${LANG === "ne" ? "नयाँ निक्षेपमा लागू" : "applies to new FDs"}</span></div>
     <p class="hint pad-x">${LANG === "ne"
-      ? `आयकर ऐन अनुसार बैंकले ब्याजमा व्यक्तिको ${toNeDigits(fmtNum(taxRates().individual, 0))}% र संस्थाको ${toNeDigits(fmtNum(taxRates().organization, 0))}% टीडीएस कट्टा गर्छ (आ.व. २०८०/८१ देखि)। निक्षेप प्रविष्टिमा व्यक्ति वा संस्था छान्दा यही दर स्वतः भरिन्छ; कुनै निक्षेपमा फरक दर छ भने फारममै परिवर्तन गर्न सकिन्छ।`
-      : `Under the Income Tax Act banks withhold ${fmtNum(taxRates().individual, 0)}% for resident individuals and ${fmtNum(taxRates().organization, 0)}% for companies (from FY 2080/81). Picking individual or organisation in the entry form prefills this rate; any single FD can still override it.`}</p>
+      ? `आयकर ऐन अनुसार बैंकले ब्याजमा व्यक्तिको ${fmtPct(taxRates().individual, 2)}% र संस्थाको ${fmtPct(taxRates().organization, 2)}% टीडीएस कट्टा गर्छ (आ.व. २०८०/८१ देखि)। निक्षेप प्रविष्टिमा व्यक्ति वा संस्था छान्दा यही दर स्वतः भरिन्छ; कुनै निक्षेपमा फरक दर छ भने फारममै परिवर्तन गर्न सकिन्छ।`
+      : `Under the Income Tax Act banks withhold ${fmtPct(taxRates().individual, 2)}% for resident individuals and ${fmtPct(taxRates().organization, 2)}% for companies (from FY 2080/81). Picking individual or organisation in the entry form prefills this rate; any single FD can still override it.`}</p>
     <div class="set-row">
       <div><b>${LANG === "ne" ? "व्यक्ति" : "Individual"}</b><small>${LANG === "ne" ? "ब्याज आयमा कट्टा हुने दर" : "on interest income"}</small></div>
       <div class="bench-inputs"><input class="input" id="taxInd" inputmode="decimal" value="${fmtNum(taxRates().individual, 2)}"><span>%</span></div>
@@ -9729,10 +10543,10 @@ function renderSettings(view) {
     <div class="card-head"><h3>ℹ ${LANG === "ne" ? "जानकारी" : "About"}</h3></div>
     <div class="kv-table">
       <div class="kv"><span>${t("developedBy")}</span><div><b>Santosh Phuyal</b></div></div>
-      <div class="kv"><span>${LANG === "ne" ? "संस्करण" : "Version"}</span><div>1.4.0 (single-file, offline)</div></div>
+      <div class="kv"><span>${LANG === "ne" ? "संस्करण" : "Version"}</span><div>${esc(APP_VERSION)} (${(S.storageMode || STORAGE_MODE) === "api" ? "single-file, FastAPI-connected" : "single-file, offline"})</div></div>
       <div class="kv"><span>BS ${LANG === "ne" ? "दायरा" : "range"}</span><div>2000 – 2199 BS</div></div>
-      <div class="kv"><span>${LANG === "ne" ? "भण्डारण" : "Storage"}</span><div>${(S.storageMode || STORAGE_MODE) === "indexeddb" ? "IndexedDB" : (S.storageMode || STORAGE_MODE) === "localStorage" ? "localStorage fallback" : "unavailable (read-only)"} (${LANG === "ne" ? "यही डिभाइस" : "this device"})${STORAGE_SHADOW_WARNING ? " · ⚠ " + (LANG === "ne" ? "छायाँ प्रतिलिपि अपडेट भएन" : "shadow copy not updated") : ""}</div></div>
-      <div class="kv"><span>${LANG === "ne" ? "ब्याकअप ढाँचा" : "Backup formats"}</span><div>FD Manager v2 · fd-manager-nepal v2</div></div>
+      <div class="kv"><span>${LANG === "ne" ? "भण्डारण" : "Storage"}</span><div>${(S.storageMode || STORAGE_MODE) === "api" ? (LANG === "ne" ? "FastAPI सर्भर (SQLite)" : "FastAPI backend (SQLite)") : (S.storageMode || STORAGE_MODE) === "indexeddb" ? "IndexedDB" : (S.storageMode || STORAGE_MODE) === "localStorage" ? "localStorage fallback" : "unavailable (read-only)"}${(S.storageMode || STORAGE_MODE) === "api" ? (getApiToken() ? ` · <button class="btn ghost sm" id="apiSignOut" type="button">${LANG === "ne" ? "टोकन हटाउनुहोस्" : "Clear token"}</button>` : "") : ` (${LANG === "ne" ? "यही डिभाइस" : "this device"})${STORAGE_SHADOW_WARNING ? " · ⚠ " + (LANG === "ne" ? "छायाँ प्रतिलिपि अपडेट भएन" : "shadow copy not updated") : ""}`}</div></div>
+      <div class="kv"><span>${LANG === "ne" ? "ब्याकअप ढाँचा" : "Backup formats"}</span><div>FD Manager v3 (plain &amp; encrypted) · v2 · fd-manager-nepal v2</div></div>
       <div class="kv"><span>${LANG === "ne" ? "मिति" : "Today"}</span><div>${formatBs(todayBs().y, todayBs().m, todayBs().d, "ne-long")}</div></div>
     </div>
     <p class="hint">${LANG === "ne" ? "बैंकको ब्याज गणना विधि फरक हुन सक्छ — यो एपले वास्तविक दिन ÷ ३६५ प्रयोग गर्छ (नेपाली बैंकको आधार)। महत्वपूर्ण निर्णयका लागि बैंकसँग पुष्टि गर्नुहोस्।" : "Banks may use different day-count conventions — this app uses actual days ÷ 365 (the basis Nepali banks use). Confirm with your bank for decisions."}</p>
@@ -9746,11 +10560,19 @@ function renderSettings(view) {
     S.num = b.dataset.num; applyLang(); persistPrefs(); render();
   });
   $$("[data-accent]", view).forEach(b => b.onclick = () => { S.accent = b.dataset.accent; persistPrefs(); renderShell(); render(); });
-  $("#pinToggle").onclick = () => setupPin();
+  $("#pinToggle").onclick = async () => {
+    if (S.pinEnabled && !(await verifyCurrentPinPrompt())) return;
+    setupPin();
+  };
+  const apiSignOutBtn = $("#apiSignOut", view);
+  if (apiSignOutBtn) apiSignOutBtn.onclick = () => {
+    setApiToken("");
+    if (typeof location !== "undefined" && typeof location.reload === "function") location.reload();
+  };
   if ($("#pinRemove")) $("#pinRemove").onclick = async () => {
+    if (!(await verifyCurrentPinPrompt())) return;
     const ok = await confirmDialog({ title: t("removePin"), danger: true, message: LANG === "ne" ? "पिन लक हटाउने हो?" : "Turn off PIN lock?", confirmText: t("removePin") });
     if (!ok) return;
-    S.pinEnabled = false; S.pinHash = null; S.pinSalt = null; S.pinLen = 0; S.pinAuth = null; S.pinKdf = "legacy";
     await Store.commit([
       { type: "kv.set", key: "pinEnabled", value: false },
       { type: "kv.set", key: "pinAuth", value: null },
@@ -9758,36 +10580,18 @@ function renderSettings(view) {
       { type: "kv.set", key: "pinSalt", value: null },
       { type: "kv.set", key: "pinLen", value: 0 }
     ]);
+    S.pinEnabled = false; S.pinHash = null; S.pinSalt = null; S.pinLen = 0; S.pinAuth = null; S.pinKdf = "legacy";
     logAudit("pin", "removed"); render(); toast("🔓 PIN removed");
   };
-  if ($("#autoLock")) $("#autoLock").onchange = e => { S.autoLockMin = +e.target.value; Store.kvSet("autoLockMin", S.autoLockMin); };
+  if ($("#autoLock")) $("#autoLock").onchange = async e => {
+    const v = +e.target.value;
+    await Store.kvSet("autoLockMin", v);
+    S.autoLockMin = v;
+    resetIdle();
+  };
   if ($("#lockNow")) $("#lockNow").onclick = () => lockApp();
-  const asBtn = $("#autoStartBtn", view);
-  if (asBtn) {
-    // desktop shells expose either the Tauri commands or the Electron __FDM__ bridge
-    const bridge = window.__FDM__
-      ? { status: () => window.__FDM__.autostartStatus(), set: on => window.__FDM__.setAutostart(on) }
-      : (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke
-          ? { status: () => window.__TAURI__.core.invoke("autostart_status"), set: on => window.__TAURI__.core.invoke("set_autostart", { enabled: on }) }
-          : null);
-    const paintAs = on => {
-      asBtn.dataset.on = on ? "1" : "0";
-      asBtn.textContent = on ? "ON" : "OFF";
-      asBtn.className = "btn " + (on ? "primary" : "ghost") + " sm";
-    };
-    if (bridge) {
-      bridge.status().then(on => paintAs(!!on)).catch(() => {});
-      asBtn.onclick = async () => {
-        const want = asBtn.dataset.on !== "1";
-        try {
-          const on = await bridge.set(want);
-          paintAs(!!on);
-          toast(on ? (LANG === "ne" ? "✓ सुरुवातमा थपियो" : "✓ Starts with Windows") : (LANG === "ne" ? "✓ हटाइयो" : "✓ Removed"), { type: "success" });
-        } catch (e) { toast(String(e), { type: "error" }); }
-      };
-    }
-  }
   $("#bBackup").onclick = backupJson;
+  $("#bEncBackup").onclick = encryptedBackup;
   $("#bRestore").onclick = restoreJson;
   $("#bImport").onclick = importBackupFlow;
   $("#bRun").onclick = () => go("interestrun");
@@ -9802,8 +10606,11 @@ function renderSettings(view) {
   $("#bXls").onclick = () => exportExcel();
   $("#bCsv").onclick = () => exportCsv();
   $("#bPdf").onclick = () => exportPdfList();
-  $("#bAudit").onclick = showAudit;
-  const bmGet = k => ({ min: parseFloat($(`#bm_${k}_min`, view).value) || 0, max: parseFloat($(`#bm_${k}_max`, view).value) || 0 });
+  wireAutoBackupCard(view);
+  const bmGet = k => ({
+    min: parseFloat(toEnDigits($(`#bm_${k}_min`, view).value)),
+    max: parseFloat(toEnDigits($(`#bm_${k}_max`, view).value))
+  });
   wireBrandCard(view);
   $("#taxSave").onclick = async () => {
     const ind = parseFloat(toEnDigits($("#taxInd", view).value));
@@ -9811,27 +10618,35 @@ function renderSettings(view) {
     if (!isFinite(ind) || !isFinite(org) || ind < 0 || org < 0 || ind > 100 || org > 100) {
       toast(LANG === "ne" ? "०–१०० बीचको दर हाल्नुहोस्" : "Enter a rate between 0 and 100", { type: "error" }); return;
     }
-    S.taxRates = { individual: ind, organization: org };
-    await Store.kvSet("taxRates", S.taxRates);
+    const next = { individual: ind, organization: org };
+    await Store.kvSet("taxRates", next);
+    S.taxRates = next;
     await logAudit("tax_rates", `${ind}% / ${org}%`);
     toast("✓ " + t("saved"), { type: "success" }); render();
   };
   $("#taxReset").onclick = async () => {
-    S.taxRates = { ...TAX_DEFAULTS };
-    await Store.kvSet("taxRates", S.taxRates);
+    const next = { ...TAX_DEFAULTS };
+    await Store.kvSet("taxRates", next);
+    S.taxRates = next;
     render();
   };
   $("#taxApply").onclick = () => applyTaxRatesDialog();
   if ($("#bmFromQuotes")) $("#bmFromQuotes").onclick = applyQuotesToBenchmark;
   $("#bmSave").onclick = async () => {
-    const cfg = { short: bmGet("short"), mid: bmGet("mid"), long: bmGet("long") };
+    const cfg = sanitizeBenchmark({ short: bmGet("short"), mid: bmGet("mid"), long: bmGet("long") });
+    if (!cfg) {
+      toast(LANG === "ne" ? "दर ०–५०% बीच र न्यूनतम ≤ अधिकतम हुनुपर्छ" : "Enter valid rates (0–50%) with min ≤ max", { type: "error" });
+      return;
+    }
     await Store.kvSet("aiBench", cfg);
+    S.aiBench = cfg;
     aiApplyBenchmark(cfg);
     logAudit("ai_benchmark", JSON.stringify(cfg));
     toast("✓ " + t("saved"), { type: "success" });
   };
   $("#bmReset").onclick = async () => {
     await Store.kvSet("aiBench", null);
+    S.aiBench = null;
     AI_BENCHMARK = JSON.parse(JSON.stringify(AI_BENCHMARK_DEFAULT));
     render();
   };
@@ -9845,16 +10660,27 @@ function renderSettings(view) {
     render(); toast("✓ " + fmtNum(list.length));
   };
   $("#dClear").onclick = async () => {
-    const ok = await confirmDialog({ title: t("clearAll"), danger: true, confirmText: t("delete"), message: LANG === "ne" ? "सबै निक्षेप र सुरक्षित क्याल्कुलेटर परिदृश्य सधैंका लागि मेटिनेछ। पहिले ब्याकअप लिनुहोस्।" : "All deposits and saved calculator scenarios will be erased permanently. Take a backup first." });
+    const ok = await confirmDialog({ title: t("clearAll"), danger: true, confirmText: t("delete"), message: LANG === "ne" ? "सबै निक्षेप, प्रमाणपत्र, प्राप्ति, ऋण, दर उद्धरण, सुरक्षित रन र क्याल्कुलेटर परिदृश्य सधैंका लागि मेटिनेछ। पहिले ब्याकअप लिनुहोस्।" : "All deposits, certificates, receipts, loans, rate quotes, saved runs and calculator scenarios will be erased permanently. Take a backup first." });
     if (!ok) return;
     await Store.commit([
       { type: "deposits.clear" },
+      { type: "attachments.clear" },
       { type: "kv.set", key: "lastExport", value: null },
+      { type: "kv.set", key: "memory", value: null },
+      { type: "kv.set", key: "receipts", value: [] },
+      { type: "kv.set", key: "loans", value: [] },
+      { type: "kv.set", key: "rateQuotes", value: [] },
+      { type: "kv.set", key: "tdsCerts", value: [] },
+      { type: "kv.set", key: "trash", value: [] },
+      { type: "kv.set", key: "interestRuns", value: [] },
       { type: "kv.set", key: "calcScenarios", value: [] }
     ]);
-    S.deps = []; S.lastExport = null; S.calcScenarios = [];
+    S.deps = []; S.lastExport = null; S.memory = null;
+    S.receipts = []; S.loans = []; S.rateQuotes = [];
+    S.tdsCerts = []; S.trash = []; S.interestRuns = []; S.calcScenarios = [];
+    S.sel.clear();
     S.calcHub.selectedScenarioId = null;
-    logAudit("clear_all", "all deposits and calculator scenarios"); render(); toast(t("deleted"));
+    logAudit("clear_all", "all deposits, attachments and records"); render(); toast(t("deleted"));
   };
 }
 
@@ -9887,13 +10713,14 @@ const PIN_LOCK_MAX_MS = 15 * 60 * 1000;
 
 function pinSaltB64() {
   const bytes = new Uint8Array(16);
-  (globalThis.crypto || crypto).getRandomValues(bytes);
+  requireSubtleCrypto().getRandomValues(bytes);
   return b64(bytes.buffer);
 }
 async function pinKdfHex(pin, saltB64, iterations = PIN_KDF_ITERATIONS) {
-  const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
-  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations, hash: "SHA-256" }, base, 256);
+  const c = requireSubtleCrypto();
+  const salt = Uint8Array.from(atob(saltB64), ch => ch.charCodeAt(0));
+  const base = await c.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await c.subtle.deriveBits({ name: "PBKDF2", salt, iterations, hash: "SHA-256" }, base, 256);
   return Array.from(new Uint8Array(bits)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 async function createPinRecord(pin, len) {
@@ -9946,14 +10773,14 @@ async function verifyPin(pin) {
     ok = await sha256Hex((auth.salt || "") + "::" + pin + "::fdm") === auth.hash;
     if (ok) {
       const upgraded = await createPinRecord(pin, auth.legacyLen || pin.length);
-      S.pinAuth = upgraded;
-      S.pinHash = null; S.pinSalt = null; S.pinLen = 0; S.pinKdf = upgraded.kdf;
       await Store.commit([
         { type: "kv.set", key: "pinAuth", value: upgraded },
         { type: "kv.set", key: "pinHash", value: null },
         { type: "kv.set", key: "pinSalt", value: null },
         { type: "kv.set", key: "pinLen", value: 0 }
       ]);
+      S.pinAuth = upgraded;
+      S.pinHash = null; S.pinSalt = null; S.pinLen = 0; S.pinKdf = upgraded.kdf;
       return { ok: true, upgraded: true };
     }
   } else {
@@ -9964,7 +10791,26 @@ async function verifyPin(pin) {
   return { ok: false, locked: !!pinLockRemaining(updated), remaining: pinLockRemaining(updated) };
 }
 
+async function verifyCurrentPinPrompt() {
+  if (!S.pinEnabled || (!S.pinAuth && !S.pinHash)) return true;
+  const entered = await promptDialog({
+    title: "🔒 " + t("pinLock"),
+    label: LANG === "ne" ? "हालको पिन हाल्नुहोस्" : "Enter current PIN",
+    type: "password",
+    confirmText: t("unlock")
+  });
+  if (!entered) return false;
+  const res = await verifyPin(toEnDigits(entered).trim());
+  if (res.ok) return true;
+  toast(res.locked
+    ? (LANG === "ne" ? `धेरै गलत प्रयास — ${toNeDigits(res.remaining)} सेकेन्ड पर्खनुहोस्` : `Too many attempts — wait ${res.remaining}s`)
+    : ("❌ " + t("pinWrong")), { type: "error" });
+  return false;
+}
+
 function setupPin() {
+  try { requireSubtleCrypto(); }
+  catch (e) { toast(e.message, { type: "error", duration: 6000 }); return; }
   const w = Modal.open(`
     <div class="pin-setup">
       <div class="pin-dots" id="pinDots"></div>
@@ -9986,17 +10832,21 @@ function setupPin() {
     if (stage === "confirm" && pin.length > first.length) { pin = ""; renderDots(); msg(LANG === "ne" ? "पिन मिलेन — फेरि हाल्नुहोस्" : "PINs differ — re-enter"); return; }
     if (pin.length === 6 && stage === "confirm" && pin.length === first.length) {
       if (pin === first) {
-        const auth = await createPinRecord(pin, 6);
-        S.pinEnabled = true; S.pinAuth = auth; S.pinHash = null; S.pinSalt = null; S.pinLen = 6;
-        await Store.commit([
-          { type: "kv.set", key: "pinEnabled", value: true },
-          { type: "kv.set", key: "pinAuth", value: auth },
-          { type: "kv.set", key: "pinHash", value: null },
-          { type: "kv.set", key: "pinSalt", value: null },
-          { type: "kv.set", key: "pinLen", value: 6 }
-        ]);
-        logAudit("pin", "set (PBKDF2)");
-        Modal.close(); render(); toast("🔒 " + t("pinLock") + " ON", { type: "success" });
+        try {
+          const auth = await createPinRecord(pin, 6);
+          await Store.commit([
+            { type: "kv.set", key: "pinEnabled", value: true },
+            { type: "kv.set", key: "pinAuth", value: auth },
+            { type: "kv.set", key: "pinHash", value: null },
+            { type: "kv.set", key: "pinSalt", value: null },
+            { type: "kv.set", key: "pinLen", value: 6 }
+          ]);
+          S.pinEnabled = true; S.pinAuth = auth; S.pinHash = null; S.pinSalt = null; S.pinLen = 6; S.pinKdf = auth.kdf;
+          logAudit("pin", "set (PBKDF2)");
+          Modal.close(); render(); toast("🔒 " + t("pinLock") + " ON", { type: "success" });
+        } catch (err) {
+          toast("Could not save PIN: " + err.message, { type: "error" });
+        }
       } else { msg(t("pinWrong")); pin = ""; first = ""; stage = "new"; renderDots(); }
     }
   });
@@ -10010,10 +10860,23 @@ function setupPin() {
   };
 }
 
-function lockApp() {
+function setAppInert(locked) {
+  const appEl = $("#app");
+  if (!appEl) return;
+  appEl.inert = !!locked;
+  if (typeof appEl.setAttribute === "function") {
+    if (locked) { appEl.setAttribute("inert", ""); appEl.setAttribute("aria-hidden", "true"); }
+    else if (typeof appEl.removeAttribute === "function") { appEl.removeAttribute("inert"); appEl.removeAttribute("aria-hidden"); }
+  }
+}
+
+function lockApp(immediate) {
   if (!S.pinEnabled) { setupPin(); return; }
+  if (document.querySelector(".lock-screen")) return;
   const w = document.createElement("div");
-  w.className = "lock-screen";
+  w.className = "lock-screen" + (immediate ? " in" : "");
+  w.setAttribute("role", "dialog");
+  w.setAttribute("aria-modal", "true");
   w.innerHTML = `
     <div class="lock-bg"></div>
     <div class="lock-inner">
@@ -10027,8 +10890,9 @@ function lockApp() {
       <div class="lock-foot">${LANG === "ne" ? "स्क्रिन लक मात्र — डाटा इन्क्रिप्ट गर्दैन" : "Screen lock only — data is not encrypted"}</div>
       <div class="lock-foot">${t("developedBy")} <b>Santosh Phuyal</b></div>
     </div>`;
+  setAppInert(true);
   document.body.appendChild(w);
-  requestAnimationFrame(() => w.classList.add("in"));
+  if (!immediate) requestAnimationFrame(() => w.classList.add("in"));
   let pin = "", busy = false, lockTimer = null;
   const need = (S.pinAuth && S.pinAuth.len) || S.pinLen || 0;
   const ready = () => need ? pin.length === need : pin.length >= 4;
@@ -10056,6 +10920,7 @@ function lockApp() {
       const result = await verifyPin(pin);
       if (result.ok) {
         clearInterval(lockTimer);
+        setAppInert(false);
         w.classList.remove("in");
         setTimeout(() => w.remove(), 300);
         resetIdle();
@@ -10095,6 +10960,7 @@ function lockApp() {
   const obs = new MutationObserver(() => {
     if (!document.body.contains(w)) {
       clearInterval(lockTimer);
+      setAppInert(false);
       window.removeEventListener("keydown", onKey); obs.disconnect();
     }
   });
@@ -10109,29 +10975,76 @@ function resetIdle() {
 }
 
 function persistPrefs() {
-  Store.kvSet("prefs", { lang: S.lang, num: S.num, accent: S.accent });
+  Store.kvSet("prefs", { lang: S.lang, num: S.num, accent: S.accent }).catch(() => {});
 }
 
 /* ===========================================================
    Boot
    =========================================================== */
 async function boot() {
-  try {
-    await openDb();
-  } catch (e) {
-    console.warn("IndexedDB could not be opened", e);
-    activateFallback(e);
+  const bootEl = $("#bootScreen");
+  const hideBoot = () => {
+    if (!bootEl) return;
+    bootEl.classList.add("hide");
+    if (bootEl.style) bootEl.style.pointerEvents = "none";
+    setTimeout(() => { if (typeof bootEl.remove === "function") bootEl.remove(); }, 500);
+  };
+  let bootSnap = null;
+  const apiBase = getApiBase();
+  if (apiBase && typeof fetch === "function") {
+    try {
+      bootSnap = await apiStore.bootstrap();
+    } catch (apiErr) {
+      if (apiErr && apiErr.status === 401) {
+        if (bootEl) bootEl.classList.add("hide");
+        const authed = await promptApiToken();
+        if (bootEl && authed) bootEl.classList.remove("hide");
+        if (authed) {
+          try { bootSnap = await apiStore.bootstrap(); }
+          catch (retryErr) { console.warn("FastAPI bootstrap failed after auth", retryErr); }
+        }
+      } else {
+        console.warn("FastAPI backend unavailable; falling back to local storage", apiErr);
+        setTimeout(() => toast(
+          LANG === "ne"
+            ? "सर्भर जडान हुन सकेन — स्थानीय भण्डारण प्रयोग हुँदैछ।"
+            : "Backend server unreachable — using local browser storage.",
+          { type: "error", duration: 7000 }
+        ), 600);
+      }
+    }
+    if (bootSnap && bootSnap.status === "ok") {
+      STORAGE_MODE = "api";
+      S.storageMode = "api";
+    } else {
+      bootSnap = null;
+    }
   }
+  if (STORAGE_MODE !== "api") {
+    try {
+      await openDb();
+      try { await recoverFallbackIntoIDB(); }
+      catch (recErr) { console.warn("Could not recover offline fallback edits into IndexedDB", recErr); }
+    } catch (e) {
+      console.warn("IndexedDB could not be opened", e);
+      activateFallback(e);
+    }
+  }
+  const bootKv = bootSnap && bootSnap.kv && typeof bootSnap.kv === "object" ? bootSnap.kv : null;
+  const kvBoot = (k, dflt) => (bootKv
+    ? (Object.prototype.hasOwnProperty.call(bootKv, k) ? bootKv[k] : dflt)
+    : Store.kvGet(k, dflt));
   try {
-    const prefs = await Store.kvGet("prefs", null);
+    const prefs = await kvBoot("prefs", null);
     if (prefs) { S.lang = prefs.lang || "ne"; S.num = prefs.num || "ne"; S.accent = prefs.accent || "indigo"; }
-    S.memory = await Store.kvGet("memory", null);
-    S.lastExport = await Store.kvGet("lastExport", null);
-    S.pinEnabled = !!(await Store.kvGet("pinEnabled", false));
-    S.pinHash = await Store.kvGet("pinHash", null);
-    S.pinSalt = await Store.kvGet("pinSalt", null);
-    S.pinLen = (await Store.kvGet("pinLen", 0)) || 0;
-    S.pinAuth = await Store.kvGet("pinAuth", null);
+    if (!ACCENTS[S.accent]) S.accent = "indigo";
+    S.memory = await kvBoot("memory", null);
+    S.lastExport = await kvBoot("lastExport", null);
+    S.pinEnabled = !!(await kvBoot("pinEnabled", false));
+    S.pinHash = await kvBoot("pinHash", null);
+    S.pinSalt = await kvBoot("pinSalt", null);
+    S.pinLen = (await kvBoot("pinLen", 0)) || 0;
+    S.pinAuth = await kvBoot("pinAuth", null);
     if (!isPinAuth(S.pinAuth) && S.pinEnabled && S.pinHash) {
       S.pinAuth = {
         v: 2, kdf: "legacy", hash: S.pinHash, salt: S.pinSalt || "",
@@ -10140,19 +11053,21 @@ async function boot() {
       await Store.kvSet("pinAuth", S.pinAuth);
     }
     S.pinKdf = S.pinAuth && S.pinAuth.kdf ? S.pinAuth.kdf : "legacy";
-    S.autoLockMin = (await Store.kvGet("autoLockMin", 0)) || 0;
-    S.deps = (await Store.all()).map(d => d);
-    S.audit = (await Store.auditAll()).slice(-50).reverse();
-    aiApplyBenchmark(await Store.kvGet("aiBench", null));
-    S.aiBench = await Store.kvGet("aiBench", null);
-    S.receipts = sanitizeAuxRecords(await Store.kvGet("receipts", []) || []);
-    S.loans = sanitizeAuxRecords(await Store.kvGet("loans", []) || []);
-    S.rateQuotes = sanitizeAuxRecords(await Store.kvGet("rateQuotes", []) || []);
-    S.tdsCerts = sanitizeAuxRecords(await Store.kvGet("tdsCerts", []) || []);
-    S.trash = sanitizeAuxRecords(await Store.kvGet("trash", []) || []);
-    S.calcScenarios = sanitizeCalcScenarios(await Store.kvGet("calcScenarios", []) || []);
-    S.brand = sanitizeBrand(await Store.kvGet("brand", {}) || {});
-    S.taxRates = (await Store.kvGet("taxRates", null)) || { ...TAX_DEFAULTS };
+    S.autoLockMin = (await kvBoot("autoLockMin", 0)) || 0;
+    S.deps = (bootSnap && Array.isArray(bootSnap.deposits) ? bootSnap.deposits : await Store.all()).map(d => d);
+    S.audit = (bootSnap && Array.isArray(bootSnap.audit) ? bootSnap.audit : await Store.auditAll()).slice(-50).reverse();
+    const bench = await kvBoot("aiBench", null);
+    aiApplyBenchmark(bench);
+    S.aiBench = bench;
+    S.receipts = sanitizeAuxRecords(await kvBoot("receipts", []) || []);
+    S.loans = sanitizeAuxRecords(await kvBoot("loans", []) || []);
+    S.rateQuotes = sanitizeAuxRecords(await kvBoot("rateQuotes", []) || []);
+    S.tdsCerts = sanitizeAuxRecords(await kvBoot("tdsCerts", []) || []);
+    S.trash = sanitizeAuxRecords(await kvBoot("trash", []) || []);
+    S.interestRuns = sanitizeAuxRecords(await kvBoot("interestRuns", []) || [], 40);
+    S.calcScenarios = sanitizeCalcScenarios(await kvBoot("calcScenarios", []) || []);
+    S.brand = sanitizeBrand(await kvBoot("brand", {}) || {});
+    S.taxRates = sanitizeTaxRates(await kvBoot("taxRates", null)) || { ...TAX_DEFAULTS };
     S.storageMode = STORAGE_MODE;
     if (STORAGE_MODE === "indexeddb") {
       try { await syncFallbackFromIDB(); }
@@ -10163,12 +11078,17 @@ async function boot() {
     setTimeout(() => toast("Could not load saved data: " + e.message, { type: "error", duration: 9000 }), 900);
   }
   S.ready = true;
-  applyLang();
-  const bootEl = $("#bootScreen");
-  renderShell();
-  render();
-  if (bootEl) { bootEl.classList.add("hide"); setTimeout(() => bootEl.remove(), 500); }
-  if (S.pinEnabled && (S.pinAuth || S.pinHash)) setTimeout(lockApp, 260);
+  try {
+    applyLang();
+    renderShell();
+    render();
+    if (S.pinEnabled && (S.pinAuth || S.pinHash)) lockApp(true);
+  } catch (renderErr) {
+    console.error("Initial render failed", renderErr);
+    setTimeout(() => toast("Render error: " + (renderErr && renderErr.message ? renderErr.message : renderErr), { type: "error", duration: 9000 }), 200);
+  } finally {
+    hideBoot();
+  }
   resetIdle();
   ["click", "keydown", "touchstart"].forEach(ev => document.addEventListener(ev, resetIdle, { passive: true }));
   // maturity / renewal reminder (top priority nag on open)
@@ -10212,8 +11132,13 @@ async function boot() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); go("deposits"); setTimeout(() => { const q = $("#qInput"); if (q) q.focus(); }, 60); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); openQuickEntry(); }
   });
+  if (AUTO_BACKUP_CTRL) AUTO_BACKUP_CTRL.start();
 }
-document.addEventListener("DOMContentLoaded", boot);
+if (typeof document !== "undefined" && document.readyState && document.readyState !== "loading") {
+  boot();
+} else if (typeof document !== "undefined") {
+  document.addEventListener("DOMContentLoaded", boot);
+}
 
 /* ===========================================================
    Android bridge (only active inside the APK WebView shell).
@@ -10257,8 +11182,74 @@ document.addEventListener("DOMContentLoaded", boot);
     nativePrint && nativePrint.call(window);
   };
 
-  // hardware back button → close sheets; the global drawer handler runs first
-  window.addEventListener("popstate", () => { if (Modal.isOpen()) Modal.close(); });
-
+  // hardware back button → unified popstate handler closes modals & drawer
   document.documentElement.classList.add("on-android");
+})();
+
+/* ===========================================================
+   Tauri desktop backup bridge (gated to non-mobile desktop builds).
+   Uses Tauri's IPC invoke helper without enabling withGlobalTauri or
+   accepting filesystem paths from page code.
+   =========================================================== */
+(function () {
+  function getTauriInvoke() {
+    if (typeof window === "undefined") return null;
+    if (typeof window.AndroidHost !== "undefined") return null;
+    const ua = (typeof navigator !== "undefined" && navigator.userAgent) ? navigator.userAgent : "";
+    if (/Android|iPhone|iPad|iPod/i.test(ua)) return null;
+    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
+      return window.__TAURI__.core.invoke;
+    }
+    if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
+      return window.__TAURI_INTERNALS__.invoke;
+    }
+    return null;
+  }
+
+  DesktopBackupBridge = Object.freeze({
+    isAvailable: () => getTauriInvoke() !== null,
+    backupDir: () => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.resolve(null);
+      return invoke("backup_dir");
+    },
+    pickBackupDir: () => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.reject(new Error("Desktop folder picker unavailable"));
+      return invoke("pick_backup_dir");
+    },
+    clearBackupDir: () => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.resolve();
+      return invoke("clear_backup_dir");
+    },
+    writeBackup: (filename, content, keep) => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.reject(new Error("Desktop backup bridge unavailable"));
+      return invoke("write_backup", { filename, content, keep });
+    }
+  });
+
+  if (typeof AUTO_BACKUP !== "undefined" && AUTO_BACKUP && typeof AUTO_BACKUP.createController === "function") {
+    AUTO_BACKUP_CTRL = AUTO_BACKUP.createController({
+      getStorage: () => LS,
+      getTauri: () => (DesktopBackupBridge.isAvailable() ? DesktopBackupBridge : null),
+      getAndroid: () => (typeof window !== "undefined" && window.AndroidHost ? window.AndroidHost : null),
+      buildData: opts => buildBackupData(opts),
+      getExportedBs: () => bsKey(todayBs().y, todayBs().m, todayBs().d),
+      isReady: () => Boolean(S && S.ready),
+      download: (text, filename, mime) => downloadText(text, filename, mime),
+      onSuccess: res => {
+        S.lastExport = res.exportedAt;
+        Store.kvSet("lastExport", S.lastExport).catch(() => {});
+        logAudit("auto_backup", `${res.filename}${res.omittedBlobs ? " (no blobs)" : ""}`).catch(() => {});
+      },
+      onChange: () => {
+        if (typeof document !== "undefined" && $("#autoBackupCard")) {
+          updateAutoBackupUi();
+        }
+      }
+    });
+    if (S && S.ready) AUTO_BACKUP_CTRL.start();
+  }
 })();

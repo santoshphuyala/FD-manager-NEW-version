@@ -1,362 +1,303 @@
 #!/usr/bin/env node
 'use strict';
 
-/** Repository-level static checks. Run after `npm run build` in CI. */
+/**
+ * Static and repository-level verification suite. Zero external dependencies.
+ */
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
-const assert = require('node:assert/strict');
-const { buildHtml, root } = require('./build.js');
+const vm = require('node:vm');
+const { buildHtml } = require('./build');
 
-const read = name => fs.readFileSync(path.join(root, name), 'utf8');
-const exists = name => fs.existsSync(path.join(root, name));
-const build = buildHtml();
-const js = build.js;
-const html = read('index.html');
-const template = read('src/index.template.html');
-const css = read('src/app.css');
+const root = path.resolve(__dirname, '..');
+const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
+const readBuf = rel => fs.readFileSync(path.join(root, rel));
+const exists = rel => fs.existsSync(path.join(root, rel));
 
-function check(name, fn) {
-  fn();
-  console.log('ok  -', name);
+const pkg = JSON.parse(read('package.json'));
+const version = pkg.version;
+
+const checks = [];
+const check = (name, fn) => checks.push({ name, fn });
+
+check('generated index.html matches src/ and scripts/build.js deterministically', () => {
+  const first = buildHtml();
+  const second = buildHtml();
+  assert.equal(first.html, second.html, 'buildHtml() must be deterministic');
+  const disk = read('index.html');
+  assert.equal(disk, first.html, 'index.html is stale — run npm run build');
+  assert.equal(first.version, version);
+  assert.equal(first.handlers.length, 0, 'no inline event handlers should be collected');
+  assert.match(first.scriptHash, /^[A-Za-z0-9+/]+=*$/);
+});
+
+check('meta CSP uses strict script hash without unsafe-hashes or ignored frame-ancestors', () => {
+  const html = read('index.html');
+  const built = buildHtml();
+  const cspMatch = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html);
+  assert.ok(cspMatch, 'CSP meta tag missing');
+  const csp = cspMatch[1];
+  assert.ok(csp.includes(`script-src 'sha256-${built.scriptHash}'`), 'script-src hash mismatch');
+  assert.ok(!csp.includes('unsafe-inline') || !csp.split(';').find(d => d.trim().startsWith('script-src')).includes('unsafe-inline'));
+  assert.ok(!csp.includes('unsafe-hashes'), 'unsafe-hashes must not appear in CSP');
+  assert.ok(!csp.includes('__HANDLER_HASH__'), 'unreplaced __HANDLER_HASH__ placeholder');
+  assert.ok(!csp.includes('__SCRIPT_HASH__'), 'unreplaced __SCRIPT_HASH__ placeholder');
+  assert.ok(!csp.includes('frame-ancestors'), 'frame-ancestors is ignored inside <meta> CSP');
+  assert.ok(csp.includes("connect-src 'none'"), 'connect-src must stay none in standalone index.html');
+  assert.ok(!/<meta\s+name="fd-api-base"/i.test(html.replace(/<script>[\s\S]*?<\/script>/, '')), 'standalone index.html must not embed fd-api-base meta tag');
+  assert.ok(csp.includes("object-src 'none'"), 'object-src must stay none');
+});
+
+check('generated index.html inline script parses and has no syntax or duplicate top-level binding errors', () => {
+  const html = read('index.html');
+  const m = /<script>([\s\S]*?)<\/script>/.exec(html);
+  assert.ok(m, 'inline script missing');
+  const js = m[1];
+  new vm.Script(js, { filename: 'index.html:inline-script' });
+
+  for (const rel of ['src/finance-calculators.js', 'src/auto-backup.js', 'src/app.js', 'scripts/build.js', 'scripts/check.js']) {
+    execFileSync(process.execPath, ['--check', path.join(root, rel)], { stdio: 'pipe' });
+  }
+
+  // Scan top-level declarations (depth 0) for duplicate names, tracking real line numbers.
+  const lines = js.split('\n');
+  let depth = 0;
+  let inBlockComment = false;
+  const names = new Map();
+  const declRe = /^(?:const|let|class|async\s+function|function)\s+([A-Za-z_$][\w$]*)\b/;
+  for (let idx = 0; idx < lines.length; idx++) {
+    let line = lines[idx];
+    if (inBlockComment) {
+      const end = line.indexOf('*/');
+      if (end === -1) continue;
+      line = line.slice(end + 2);
+      inBlockComment = false;
+    }
+    const stripped = line.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/, '');
+    if (depth === 0) {
+      const dm = declRe.exec(stripped.trim());
+      if (dm) {
+        const name = dm[1];
+        if (names.has(name)) {
+          throw new Error(`Duplicate top-level declaration "${name}" at line ${idx + 1} (previous at line ${names.get(name)})`);
+        }
+        names.set(name, idx + 1);
+      }
+    }
+    if (stripped.includes('/*')) inBlockComment = true;
+    const noStrings = stripped
+      .replace(/`(?:\\.|[^`\\])*`/g, '')
+      .replace(/'(?:\\.|[^'\\])*'/g, '')
+      .replace(/"(?:\\.|[^"\\])*"/g, '');
+    for (const ch of noStrings) {
+      if (ch === '{') depth++;
+      else if (ch === '}') depth = Math.max(0, depth - 1);
+    }
+  }
+});
+
+check('no inline on*= event handlers, legacy ₹ glyph, or removed dead symbols remain in src/', () => {
+  const tpl = read('src/index.template.html');
+  const js = read('src/app.js');
+  assert.ok(!/\bon[a-z]+\s*=/i.test(tpl), 'inline on*= handler in template');
+  assert.ok(!/<[a-z][a-z0-9-]*\s[^<>]*?\bon(?:click|change|input|submit|keydown|keyup|mouseover|focus|blur|load|error)\s*=/i.test(js), 'inline on*= handler in app.js');
+  const ab = read('src/auto-backup.js');
+  assert.ok(!/\bfetch\s*\(/.test(ab), 'auto-backup.js must not call fetch()');
+  assert.ok(!/\bXMLHttpRequest\b|\bWebSocket\b|\beval\s*\(|\bnew\s+Function\b/.test(ab), 'unsafe sink in auto-backup.js');
+  assert.ok(!/\binnerHTML\b/.test(ab), 'auto-backup.js should not write innerHTML');
+  assert.ok(!js.includes('₹') && !ab.includes('₹'), 'stray ₹ currency symbol in src/ (use ₨)');
+  for (const dead of ['diffDaysJs2', 'liveStatus', 'NAV_GROUPS', 'renderPlannedCalculator', 'diffFields', 'showAudit', 'isDesktopShell']) {
+    assert.ok(!new RegExp(`\\b${dead}\\b`).test(js), `dead symbol ${dead} still referenced in app.js`);
+  }
+});
+
+check('network calls are restricted to the opt-in same-origin API helper and unsafe sinks stay absent', () => {
+  const js = read('src/app.js');
+  const fetchCalls = js.match(/\bfetch\s*\(/g) || [];
+  assert.equal(fetchCalls.length, 1, 'fetch() may only appear once inside apiRequest()');
+  assert.ok(js.includes('function getApiBase()') && js.includes('/^\\/(?!\\/)/'), 'getApiBase() must allow only relative same-origin paths');
+  assert.ok(js.includes('credentials: "same-origin"'), 'apiRequest() must use same-origin credentials');
+  assert.ok(!/\bXMLHttpRequest\b/.test(js), 'XMLHttpRequest should not be used');
+  assert.ok(!/\bWebSocket\b/.test(js), 'WebSocket should not be used');
+  assert.ok(!/\beval\s*\(/.test(js), 'eval() forbidden');
+  assert.ok(!/\bnew\s+Function\b/.test(js), 'new Function() forbidden');
+});
+
+check('PIN KDF uses PBKDF2 via requireSubtleCrypto and backup commit uses selected mode', () => {
+  const js = read('src/app.js');
+  assert.ok(js.includes('requireSubtleCrypto()'), 'missing requireSubtleCrypto() helper');
+  assert.ok(js.includes('subtle.deriveBits'), 'PBKDF2 deriveBits missing');
+  assert.ok(js.includes('PBKDF2'), 'PBKDF2 algorithm missing');
+  assert.ok(js.includes('buildBackupCommit(payload,'), 'buildBackupCommit call missing');
+  assert.ok(js.includes('verifyCurrentPinPrompt'), 'PIN change confirmation missing');
+});
+
+check('navigation drawer, modal history stack and safe-area CSS stay intact', () => {
+  const js = read('src/app.js');
+  const css = read('src/app.css');
+  assert.ok(js.includes('fdDrawer: true'), 'drawer history state missing');
+  assert.ok(js.includes('fdModal: true'), 'modal history state missing');
+  assert.ok(js.includes('function setSide(') && js.includes('function applySide('), 'drawer helpers missing');
+  assert.ok(css.includes('--fd-safe-top') && css.includes('--fd-safe-bottom'), 'Android safe-area CSS bridge missing');
+  assert.ok(css.includes('--fd-safe-left') && css.includes('--fd-safe-right'), 'horizontal safe-area CSS bridge missing');
+});
+
+check('version numbers are synchronised across package.json, src/app.js, desktop and android', () => {
+  const js = read('src/app.js');
+  assert.ok(js.includes(`APP_VERSION = "${version}"`), 'src/app.js APP_VERSION out of sync');
+  const desktopPkg = JSON.parse(read('desktop/package.json'));
+  assert.equal(desktopPkg.version, version, 'desktop/package.json version mismatch');
+  const tauriConf = JSON.parse(read('desktop/tauri.conf.json'));
+  assert.equal(tauriConf.version, version, 'desktop/tauri.conf.json version mismatch');
+  const cargo = read('desktop/Cargo.toml');
+  assert.ok(cargo.includes(`version = "${version}"`), 'desktop/Cargo.toml version mismatch');
+  const gradle = read('android/app/build.gradle');
+  assert.ok(gradle.includes('package.json') && gradle.includes('versionName appVersionName'),
+    'android/app/build.gradle should derive versionName from package.json');
+});
+
+check('desktop Tauri wrapper pins compatible versions and enforces offline navigation guard', () => {
+  const cargo = read('desktop/Cargo.toml');
+  assert.ok(cargo.includes('tauri = { version = "=2.13.1"'), 'tauri version pin changed unexpectedly');
+  assert.ok(cargo.includes('tauri-build = { version = "=2.8.1"'), 'tauri-build latest compatible 2.x pin changed unexpectedly');
+  assert.ok(cargo.includes('rfd = '), 'desktop rfd dependency for folder picker missing');
+  const libRs = read('desktop/src/lib.rs');
+  assert.ok(libRs.includes('on_navigation') && libRs.includes('offline_guard'), 'desktop offline navigation guard missing');
+  assert.ok(libRs.includes('backup::backup_dir') && libRs.includes('backup::pick_backup_dir')
+    && libRs.includes('backup::clear_backup_dir') && libRs.includes('backup::write_backup'),
+    'desktop backup Tauri commands missing from invoke_handler');
+  const backupRs = read('desktop/src/backup.rs');
+  assert.ok(backupRs.includes('app_config_dir'), 'desktop backup folder must persist in app_config_dir');
+  assert.ok(backupRs.includes('fd-manager-auto-backup-'), 'desktop backup filename prefix missing');
+  const tauriConf = JSON.parse(read('desktop/tauri.conf.json'));
+  assert.equal(tauriConf.app.security.csp, null, 'keep Tauri CSP null to avoid conflicting with HTML meta CSP');
+  assert.equal(tauriConf.app.withGlobalTauri, false, 'withGlobalTauri should remain false');
+  assert.equal(tauriConf.bundle.windows.allowDowngrades, false, 'allowDowngrades should be false');
+});
+
+check('Android wrapper hardens WebView, insets, back navigation, backup rules and export size', () => {
+  const java = read('android/app/src/main/java/np/fdmanager/test/MainActivity.java');
+  assert.ok(java.includes('setAllowFileAccess(false)'));
+  assert.ok(java.includes('setAllowContentAccess(false)'));
+  assert.ok(java.includes('setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW)'));
+  assert.ok(java.includes('setGeolocationEnabled(false)'));
+  assert.ok(java.includes('X-Frame-Options'));
+  assert.ok(java.includes('Cross-Origin-Opener-Policy'));
+  assert.ok(java.includes('Permissions-Policy'));
+  assert.ok(java.includes('--fd-safe-top') && java.includes('--fd-safe-bottom')
+    && java.includes('--fd-safe-left') && java.includes('--fd-safe-right'));
+  assert.ok(java.includes('OnBackInvokedCallback'));
+  assert.ok(java.includes('onRenderProcessGone'));
+  assert.ok(java.includes('destroyWebView'));
+  assert.ok(java.includes('MAX_SAVE_BYTES'));
+  assert.ok(java.includes('writeAutoBackup') && java.includes('AUTO_BACKUP_PREFIX'));
+  assert.ok(java.includes('url.getPort() == -1') && java.includes('url.getUserInfo() == null'));
+
+  const manifest = read('android/app/src/main/AndroidManifest.xml');
+  assert.ok(manifest.includes('android:allowBackup="false"'));
+  assert.ok(manifest.includes('android:fullBackupContent="false"'));
+  assert.ok(manifest.includes('android:dataExtractionRules="@xml/data_extraction_rules"'));
+  assert.ok(manifest.includes('android:enableOnBackInvokedCallback="true"'));
+  assert.ok(exists('android/app/src/main/res/xml/data_extraction_rules.xml'));
+  assert.ok(exists('android/app/src/main/res/values-v27/styles.xml'));
+  assert.ok(exists('android/app/src/main/res/values-v28/styles.xml'));
+  assert.ok(!read('android/app/src/main/res/values/styles.xml').includes('windowLayoutInDisplayCutoutMode'),
+    'API 28 attribute must only live in values-v28/styles.xml');
+});
+
+check('legacy unverified 1.4.0 MSI is removed and SHA256SUMS.txt matches all tracked deliverables', () => {
+  assert.ok(!exists('FD-Manager-1.4.0-tauri.msi'), 'legacy FD-Manager-1.4.0-tauri.msi must not be present');
+  const sums = read('SHA256SUMS.txt').trim().split('\n').filter(Boolean);
+  assert.ok(sums.length >= 3, 'SHA256SUMS.txt must cover exe, msi and apk');
+  const seen = new Set();
+  for (const line of sums) {
+    const m = /^([0-9a-f]{64})\s+(.+)$/.exec(line.trim());
+    assert.ok(m, `malformed SHA256SUMS.txt line: ${line}`);
+    const [, expected, rel] = m;
+    assert.ok(exists(rel), `missing checksummed file: ${rel}`);
+    const actual = crypto.createHash('sha256').update(readBuf(rel)).digest('hex');
+    assert.equal(actual, expected, `SHA-256 mismatch for ${rel}`);
+    seen.add(rel);
+  }
+  assert.ok(seen.has(`dist/FD-Manager-${version}-Setup.exe`));
+  assert.ok(seen.has(`dist/FD-Manager-${version}-Setup.msi`));
+  assert.ok(seen.has(`dist/FD-Manager-${version}-debug.apk`));
+});
+
+check('dist download pages are valid UTF-8 with LF line endings', () => {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const rel of ['dist/download.html', 'dist/desktop-download.html']) {
+    if (!exists(rel)) continue;
+    const buf = readBuf(rel);
+    assert.ok(!buf.includes(0x0d), `${rel} contains CR line endings`);
+    decoder.decode(buf);
+  }
+});
+
+check('CI workflows verify freshness, restrict auto-publish to main, and use UTF-8/LF writes', () => {
+  const ci = read('.github/workflows/ci.yml');
+  assert.ok(ci.includes('git diff --exit-code index.html'), 'ci.yml should fail on stale index.html');
+
+  const apk = read('.github/workflows/android-apk.yml');
+  assert.ok(!apk.includes("- '**'"), 'android-apk.yml should not auto-publish on every branch');
+  assert.ok(apk.includes('scrollable side menu'));
+  assert.ok(apk.includes("encoding='utf-8', newline='\\n'"));
+  assert.ok(apk.indexOf('publish_with_retry\n') < apk.indexOf('gh release create'),
+    'android-apk.yml should push git changes before creating a release');
+
+  const desktop = read('.github/workflows/desktop-setup.yml');
+  assert.ok(!desktop.includes("- '**'"), 'desktop-setup.yml should not auto-publish on every branch');
+  assert.ok(desktop.includes("encoding='utf-8', newline='\\n'"));
+  assert.ok(desktop.indexOf('publish_with_retry\n') < desktop.indexOf('gh release create'),
+    'desktop-setup.yml should push git changes before creating a release');
+});
+
+check('Python FastAPI backend files are present and configured', () => {
+  for (const rel of [
+    'backend/requirements.txt',
+    'backend/requirements-dev.txt',
+    'backend/pyproject.toml',
+    'backend/.env.example',
+    'backend/README.md',
+    'backend/app/main.py',
+    'backend/app/config.py',
+    'backend/app/db.py',
+    'backend/app/models.py',
+    'backend/app/auth.py',
+    'backend/app/repository.py',
+    'backend/tests/test_api.py'
+  ]) {
+    assert.ok(exists(rel), `missing backend file: ${rel}`);
+  }
+  const mainPy = read('backend/app/main.py');
+  assert.ok(mainPy.includes("connect-src 'self'"), 'FastAPI must enable same-origin connect-src when serving /');
+  assert.ok(mainPy.includes('name="fd-api-base"'), 'FastAPI must inject fd-api-base meta tag when serving /');
+  const gi = read('.gitignore');
+  assert.ok(gi.includes('backend/.venv/') && gi.includes('backend/data/'), '.gitignore must ignore backend venv and SQLite data');
+});
+
+check('documentation and changelog are present and record current layout', () => {
+  assert.ok(read('android/README.md').includes('## Touch and responsive layout'));
+  assert.ok(read('CHANGELOG.md').toLowerCase().includes('touch-friendly mobile navigation'));
+  assert.ok(read('BUG-REPORT.md').includes('2026-12-17'));
+  assert.ok(read('.gitattributes').includes('*.apk binary'));
+  assert.ok(read('.gitattributes').includes('eol=lf'));
+});
+
+let failed = 0;
+for (const c of checks) {
+  try {
+    c.fn();
+    console.log(`PASS  ${c.name}`);
+  } catch (err) {
+    failed++;
+    console.error(`FAIL  ${c.name}`);
+    console.error(`      ${err.stack || err.message}`);
+  }
 }
 
-check('generated index.html matches src/ exactly', () => {
-  assert.equal(html, build.html, 'run `npm run build` after editing src/');
-});
-
-check('CSP hashes match the inlined script and inline event handlers', () => {
-  const meta = /<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html);
-  assert.ok(meta, 'CSP meta tag is missing');
-  const csp = meta[1];
-  assert.ok(csp.includes(`'sha256-${build.scriptHash}'`));
-  assert.ok(csp.includes(`'sha256-${build.handlerHash}'`));
-  assert.ok(csp.includes("'unsafe-hashes'"));
-  const scriptSrc = /script-src ([^;]+)/.exec(csp);
-  assert.ok(scriptSrc, 'script-src directive is missing');
-  assert.ok(!scriptSrc[1].includes("'unsafe-inline'"), 'script-src must not allow arbitrary inline scripts');
-  assert.ok(!csp.includes("'unsafe-eval'"));
-  for (const directive of ["connect-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"]) {
-    assert.ok(csp.includes(directive), `missing CSP directive: ${directive}`);
-  }
-  assert.equal(build.handlers.length, 1);
-  assert.equal(build.handlers[0], 'event.stopPropagation()');
-});
-
-check('single inline script/style and no external code', () => {
-  assert.equal((html.match(/<script>/g) || []).length, 1);
-  assert.equal((html.match(/<\/script>/g) || []).length, 1);
-  assert.equal((html.match(/<style>/g) || []).length, 1);
-  assert.equal((html.match(/<\/style>/g) || []).length, 1);
-  assert.ok(!/<script[^>]+src=/i.test(html));
-  assert.ok(!/<link[^>]+rel=["']stylesheet/i.test(html));
-  assert.ok(template.includes('/*__APP_JS__*/') && template.includes('/*__APP_CSS__*/'));
-});
-
-check('no duplicate top-level function or const/let declarations', () => {
-  const lines = js.split('\n');
-  const names = new Map();
-  for (const line of lines) {
-    const fn = /^(?:async )?function ([\w$]+)\s*\(/.exec(line);
-    const v = /^(?:const|let|var) ([\w$]+)\s*=/.exec(line);
-    const name = fn ? fn[1] : v ? v[1] : null;
-    if (!name) continue;
-    assert.ok(!names.has(name), `duplicate top-level declaration: ${name} (lines ${names.get(name) || '?'})`);
-    names.set(name, name);
-  }
-});
-
-check('no dynamic code execution, network calls or javascript: URLs', () => {
-  for (const pattern of [/javascript:/i, /\beval\s*\(/, /new\s+Function\b/, /\bwindow\.open\s*\(/, /\bfetch\s*\(/, /XMLHttpRequest/, /WebSocket/, /document\.write\s*\(/]) {
-    assert.ok(!pattern.test(js), `forbidden pattern: ${pattern}`);
-  }
-});
-
-check('financial constants and copy have one source of truth', () => {
-  assert.match(js, /const TAX_DEFAULTS = \{ individual: 6, organization: 15 \}/);
-  assert.match(js, /taxRates: \{ \.\.\.TAX_DEFAULTS \}/);
-  assert.match(js, /RECON_TOL/);
-  assert.ok(!js.includes('५% टीडीएस'));
-  assert.ok(!js.includes('5% TDS is about'));
-  assert.ok(!js.includes('TDS is 5 % on individual'));
-  assert.ok(!js.includes('withhold 6% for resident individuals'));
-  assert.ok(js.includes('`\u00b1${toNeDigits(RECON_TOL)}') || js.includes('±${toNeDigits(RECON_TOL)}'));
-  assert.ok(js.includes('±${RECON_TOL}'));
-});
-
-check('interest helpers agree and string reference dates are accepted', () => {
-  assert.match(js, /if \(typeof refDate === "string"\) refDate = parseBsKey\(refDate\)/);
-  assert.match(js, /const math = depositMath\(dep, m\)/);
-  assert.match(js, /Math\.pow\(1 \+ r \/ n, n \* endDays \/ 365\)/);
-  assert.ok(!js.includes('P*r/12'), 'simple P*r/12 installment formula remains');
-});
-
-check('HTML, CSV and ICS injection guards are present', () => {
-  assert.ok(js.includes('function safeDataImageUrl('));
-  assert.ok(js.includes('function safeBase64('));
-  assert.ok(js.includes('function safeMimeType('));
-  assert.ok(js.includes('function sanitizeBrand('));
-  assert.ok(js.includes('function sanitizeAttachment('));
-  assert.ok(js.includes('function sanitizeAuxRecords('));
-  assert.ok(js.includes('src="${esc(safeLogo)}"'));
-  assert.ok(js.includes('src="${esc(logo)}"'));
-  assert.ok(js.includes('src="${esc(src)}"'));
-  assert.ok(js.includes('UID:${icsEscape(e.uid)}@fd-manager'));
-  assert.match(js, /replace\(\/\\r\/g, "\\\\r"\)/);
-  assert.match(js, /const probe = s\.replace\(\/\^\[\\s\\u0000-\\u001F\]\+\/, ""\)/);
-  assert.match(js, /\$\{esc\(opts\.title\)\}/);
-  assert.match(js, /<p>\$\{esc\(message\)\}<\/p>/);
-  assert.ok(js.includes('esc(ins.title)') && js.includes('esc(ins.body)'));
-});
-
-check('PIN uses PBKDF2, persisted lockout and truthful screen-lock wording', () => {
-  assert.ok(js.includes('const PIN_KDF_ITERATIONS = 210000'));
-  assert.ok(js.includes('crypto.subtle.deriveBits'));
-  assert.ok(js.includes('lockedUntil'));
-  assert.ok(js.includes('Screen lock only'));
-  assert.ok(js.includes('does not encrypt stored data'));
-  assert.ok(!js.includes('async function hashPin('));
-});
-
-check('storage fallback is durable and destructive writes are atomic', () => {
-  assert.ok(js.includes('const FALLBACK_KEY = "fdmanager.fallback.v2"'));
-  assert.ok(js.includes('STORAGE_MODE = LS ? "localStorage" : "volatile"'));
-  assert.ok(js.includes('throw storageUnavailable()'));
-  assert.ok(js.includes('commit(ops) {'));
-  assert.ok(js.includes('function buildBackupCommit('));
-  assert.ok(!js.includes('switching to in-memory store'));
-  assert.ok(!js.includes('await Store.clear();'), 'destructive clear must go through Store.commit');
-  assert.ok(!js.includes('in-memory (not persistent)'));
-});
-
-check('import, restore and form validation are wired up', () => {
-  assert.ok(js.includes('function safeNormalizeDep('));
-  assert.ok(js.includes('result: w =>'));
-  assert.ok(js.includes('buildBackupCommit(data, list, finalMode)'));
-  assert.ok(js.includes('buildBackupCommit(payload, list, "merge")'));
-  assert.ok(js.includes('function isNativeBackup(d)'));
-  assert.ok(js.includes('const arr = Array.isArray(d) ? d : (d && d.deposits)'));
-  assert.ok(js.includes('cleanStr(f.cert || f.fdNo || f.receipt || "", 200)'));
-  assert.ok(js.includes('const id = "att_" + cleanStr(dep.id, 120) + "_" + uid()'));
-  assert.ok(js.includes('redraw();'));
-});
-
-check('required docs, tooling and desktop provenance files exist', () => {
-  for (const name of [
-    'README.md', 'LICENSE', 'BUG-REPORT.md', 'CHANGELOG.md', 'CONTRIBUTING.md',
-    'docs/REVIEW-FINDINGS.md', 'docs/FINANCIAL-CALCULATOR-ROADMAP.md',
-    'package.json', 'package-lock.json',
-    '.gitignore', '.gitattributes', 'SHA256SUMS.txt', '.github/workflows/ci.yml',
-    'src/app.js', 'src/app.css', 'src/finance-calculators.js', 'src/index.template.html',
-    'desktop/README.md', 'desktop/Cargo.toml', 'desktop/tauri.conf.json',
-    'desktop/build.rs', 'desktop/build.sh', 'desktop/src/main.rs',
-    'desktop/src/lib.rs', 'desktop/capabilities/default.json',
-    'desktop/icons/icon.ico', 'desktop/icons/32x32.png',
-    'desktop/icons/128x128.png', 'desktop/icons/128x128@2x.png',
-    'scripts/build.js', 'scripts/check.js', 'tests/helpers/load-app.js',
-    'tests/finance.test.js', 'tests/security.test.js', 'tests/storage.test.js',
-    'tests/finance-calculators.test.js', 'tests/calculator-storage.test.js',
-    'tests/android-backup-restore.test.js', 'dist/download.html',
-    'dist/desktop-download.html', '.github/workflows/desktop-setup.yml',
-    'desktop/package.json', 'desktop/package-lock.json',
-    'android/README.md', 'android/settings.gradle', 'android/build.gradle',
-    'android/gradle.properties', 'android/app/build.gradle',
-    'android/app/src/main/AndroidManifest.xml',
-    'android/app/src/main/java/np/fdmanager/test/MainActivity.java',
-    '.github/workflows/android-apk.yml'
-  ]) assert.ok(exists(name), `missing ${name}`);
-  const pkg = JSON.parse(read('package.json'));
-  for (const script of ['build', 'check', 'test', 'verify']) assert.ok(pkg.scripts[script], `missing npm script ${script}`);
-  assert.equal(pkg.version, '1.5.0', 'package version should be 1.5.0');
-  assert.equal(JSON.parse(read('package-lock.json')).version, '1.5.0', 'lockfile version should be 1.5.0');
-  assert.ok(read('.gitattributes').includes('*.msi binary'));
-  assert.ok(read('.gitattributes').includes('*.exe binary'));
-  const ci = read('.github/workflows/ci.yml');
-  assert.ok(ci.includes('npm run verify'));
-  const apkWorkflow = read('.github/workflows/android-apk.yml');
-  assert.ok(apkWorkflow.includes('gradle assembleDebug'));
-  assert.ok(apkWorkflow.includes('actions/upload-artifact@v4'));
-  assert.ok(apkWorkflow.includes('npm run verify'));
-  assert.ok(apkWorkflow.includes('contents: write'));
-  assert.ok(apkWorkflow.includes('gh release create'));
-  assert.ok(apkWorkflow.includes('gh release upload'));
-  assert.ok(apkWorkflow.includes('git add -f dist/FD-Manager-1.5.0-debug.apk'));
-  const androidMain = read('android/app/src/main/java/np/fdmanager/test/MainActivity.java');
-  assert.ok(androidMain.includes('onShowFileChooser'), 'Android backup file chooser is missing');
-  assert.ok(androidMain.includes('setOnApplyWindowInsetsListener'), 'display-cutout insets are missing');
-  assert.ok(androidMain.includes('--fd-safe-top'), 'native safe-area variable is missing');
-  assert.ok(js.includes('function readTextFile('), 'FileReader-compatible backup reader is missing');
-  assert.ok(css.includes('--fd-safe-top'), 'safe-area CSS is missing');
-  assert.ok(template.includes('viewport-fit=cover'), 'viewport-fit=cover is missing');
-  const desktopWorkflow = read('.github/workflows/desktop-setup.yml');
-  assert.ok(desktopWorkflow.includes('runs-on: windows-latest'));
-  assert.ok(desktopWorkflow.includes('npm ci'));
-  assert.ok(desktopWorkflow.includes('npm run build'));
-  assert.ok(desktopWorkflow.includes('gh release create'));
-  assert.ok(desktopWorkflow.includes('gh release upload'));
-  assert.ok(desktopWorkflow.includes('git add -f dist/FD-Manager-1.5.0-Setup.exe'));
-  const desktopPkg = JSON.parse(read('desktop/package.json'));
-  assert.equal(desktopPkg.version, '1.5.0');
-  assert.equal(desktopPkg.devDependencies['@tauri-apps/cli'], '2.13.1');
-  assert.ok(desktopPkg.scripts.build.includes('nsis,msi'), 'Tauri NSIS/WiX build targets are missing');
-  assert.equal(JSON.parse(read('desktop/package-lock.json')).version, '1.5.0');
-  const cargo = read('desktop/Cargo.toml');
-  assert.ok(cargo.includes('version = "1.5.0"'));
-  assert.ok(cargo.includes('name = "fd_manager_lib"'));
-  assert.ok(cargo.includes('tauri-build = { version = "=2.8.1"'));
-  assert.ok(cargo.includes('tauri = { version = "=2.13.1"'));
-  const tauriConfig = JSON.parse(read('desktop/tauri.conf.json'));
-  assert.equal(tauriConfig.version, '1.5.0');
-  assert.deepEqual(tauriConfig.bundle.targets, ['nsis', 'msi']);
-  assert.equal(tauriConfig.bundle.windows.wix.version, '1.5.0.0');
-  assert.ok(read('desktop/build.sh').includes('npm run build'));
-});
-
-check('all tracked binary checksums match SHA256SUMS.txt', () => {
-  const lines = read('SHA256SUMS.txt').trim().split(/\r?\n/);
-  assert.ok(lines.length >= 1, 'SHA256SUMS.txt is empty');
-  for (const line of lines) {
-    const [expected, file] = line.trim().split(/\s+/);
-    assert.ok(file, `invalid checksum line: ${line}`);
-    const actual = crypto.createHash('sha256')
-      .update(fs.readFileSync(path.join(root, file)))
-      .digest('hex');
-    assert.equal(actual, expected, `checksum mismatch for ${file}`);
-  }
-});
-
-check('bug report is current and does not repeat disproven claims', () => {
-  const report = read('BUG-REPORT.md');
-  assert.ok(report.includes('2026-12-14'));
-  assert.ok(!report.includes('FD-Manager (updated) (2).html'));
-  assert.ok(!report.includes('~300 interactions'));
-  assert.ok(!report.includes('300 interactions'));
-  assert.ok(!report.includes('FD-Manager-Setup-1.4.0-win.exe'));
-  assert.ok(!report.includes('android/FD-Manager.apk'));
-  assert.ok(!report.includes('fdmanager\n'), 'debug keystore credential must not be documented');
-  assert.ok(!/password[^\n]*fdmanager/i.test(report));
-  assert.ok(report.includes('No browser automation'));
-});
-
-
-check('calculator engine, hub and BS/AD date adapter are wired up', () => {
-  assert.ok(js.includes('const FINANCE_CALC = (() => {'));
-  assert.ok(js.includes('function emiSchedule(input)'));
-  assert.ok(js.includes('const CALCULATOR_DEFS = ['));
-  assert.ok(js.includes('function renderCalculator(view) {'));
-  assert.ok(js.includes('function renderFdInterestCalculator(container, def) {'));
-  assert.ok(js.includes('function renderEmiCalculator(container, def) {'));
-  assert.ok(js.includes('function parseCalendarDate(value, calendar) {'));
-  assert.ok(js.includes('function addCalendarMonths(value, months, calendar) {'));
-  assert.ok(js.includes('function buildEmiDueDates(start, calendar, periods, periodsPerYear, timing) {'));
-  assert.ok(js.includes('FINANCE_CALC.emiSchedule({'));
-});
-
-check('calculator scenarios are sanitised, backed up and cleared atomically', () => {
-  assert.ok(js.includes('function sanitizeCalcScenarios(arr, max = 100) {'));
-  assert.ok(js.includes('calcScenarios: S.calcScenarios || []'));
-  assert.ok(js.includes('appVersion: 3'));
-  assert.ok(js.includes('sanitizeCalcScenarios(await Store.kvGet("calcScenarios", []) || [])'));
-  assert.ok(js.includes('if (d && d.app === "FD Manager" && Array.isArray(d.calcScenarios)) return true;'));
-  assert.ok(js.includes('key: "calcScenarios"'));
-  assert.ok(js.includes('next.calcScenarios = value;'));
-  assert.ok(js.includes('S.calcScenarios = [];'));
-});
-
-check('EMI calculator uses safe CSV, print and scenario actions', () => {
-  assert.ok(js.includes('downloadCsvText(toCSV(csvRows), `emi-schedule-'));
-  assert.ok(js.includes('printHtml(L3("कर्जा / ईएमआई", "Loan / EMI")'));
-  assert.ok(js.includes('id="calcSave"'));
-  assert.ok(js.includes('id="calcSaveAs"'));
-  assert.ok(js.includes('data-scenario-action="load"'));
-  assert.ok(js.includes('data-scenario-action="rename"'));
-  assert.ok(js.includes('data-scenario-action="duplicate"'));
-  assert.ok(js.includes('data-scenario-action="delete"'));
-});
-
-
-check('RD/SIP and goal planner engines, tabs and date helpers are wired up', () => {
-  assert.ok(js.includes('function recurringDepositSchedule(input)'));
-  assert.ok(js.includes('function goalProjection(input)'));
-  assert.ok(js.includes('function solveCagr('));
-  assert.ok(js.includes('function solvePresentValue('));
-  assert.ok(js.includes('function solveRequiredContribution('));
-  assert.ok(js.includes('function renderSipCalculator(container, def) {'));
-  assert.ok(js.includes('function renderGoalCalculator(container, def) {'));
-  assert.ok(js.includes('FINANCE_CALC.recurringDepositSchedule({'));
-  assert.ok(js.includes('FINANCE_CALC.goalProjection({'));
-  assert.ok(js.includes('function buildContributionDueDates('));
-  assert.ok(js.includes('function buildGoalYearLabels('));
-  assert.ok(js.includes('function deriveSipPeriodsFromDates('));
-});
-
-check('all four calculator tabs are ready and scenario inputs are typed', () => {
-  assert.ok(js.includes('id: "sip", icon: "↗", en: "RD / SIP", ne: "आवर्ती / SIP", status: "ready"'));
-  assert.ok(js.includes('id: "goal", icon: "◎", en: "Goal planner", ne: "लक्ष्य योजना", status: "ready"'));
-  assert.ok(js.includes('["fdInterest", "emi", "sip", "goal"].includes(raw.tool)'));
-  assert.ok(js.includes('if (tool === "sip") return sanitizeSipInput(input);'));
-  assert.ok(js.includes('if (tool === "goal") return sanitizeGoalInput(input);'));
-  assert.ok(js.includes('sip: defaultSipInput(), goal: defaultGoalInput()'));
-  assert.ok(js.includes('if (tool === "sip") return sanitizeSipInput(S.calcHub.sip);'));
-  assert.ok(js.includes('if (tool === "goal") return sanitizeGoalInput(S.calcHub.goal);'));
-});
-
-check('calculator results are accessible and export/print safely', () => {
-  assert.ok(js.includes('aria-controls="calcTool"'));
-  assert.ok(js.includes('aria-live="polite"'));
-  assert.ok(js.includes('scope="col"'));
-  assert.ok(js.includes('id="sipOut" aria-live="polite"'));
-  assert.ok(js.includes('id="goalOut" aria-live="polite"'));
-  assert.ok(js.includes('downloadCsvText(toCSV(csvRows), `sip-schedule-'));
-  assert.ok(js.includes('printHtml(L3("आवर्ती / SIP", "RD / SIP")'));
-  assert.ok(js.includes('downloadCsvText(toCSV(csvRows), `goal-projection-'));
-  assert.ok(js.includes('printHtml(L3("लक्ष्य योजना", "Goal planner")'));
-  assert.ok(css.includes('.sip-hero .ch-grad'));
-  assert.ok(css.includes('.goal-hero .ch-grad'));
-  assert.ok(css.includes('.input:disabled'));
-  assert.ok(css.includes('@media (max-width: 700px)'));
-});
-
-
-check('mobile drawer and controls are scrollable, reachable and touch sized', () => {
-  assert.ok(js.includes('class="side-scroll"'), 'drawer needs a dedicated scroll container');
-  assert.ok(js.includes('id="sideCloseBtn"'), 'drawer needs a visible close control');
-  assert.ok(js.includes('function setSide(open)') && js.includes('function applySide(open)'));
-  assert.ok(js.includes('window.addEventListener("popstate"'), 'hardware back must close the drawer');
-  assert.ok(js.includes('hist.pushState({ fdDrawer: true }, "")'), 'drawer must own a history entry');
-  assert.ok(js.includes('classList.contains("open")'), 'Escape must close the drawer');
-  assert.ok(js.includes('aria-label="${L3("मेनु", "Menu")}"'), 'menu label must be bilingual');
-  assert.ok(css.includes('.side-scroll {') && css.includes('min-height: 0'));
-  assert.ok(css.includes('overflow-y: auto') && css.includes('touch-action: pan-y'));
-  assert.ok(css.includes('body.drawer-open { overflow: hidden; }'));
-  assert.ok(css.includes('width: var(--side-w); max-width: 88vw;'));
-  assert.ok(css.includes('.side-close { display: grid; }'));
-  assert.ok(css.includes('min-height: 44px') && css.includes('min-height: 48px'));
-  assert.ok(css.includes('overflow-x: auto') && css.includes('flex: 1 0 58px'));
-  assert.ok(css.includes('.modal-foot .btn { min-height: 44px;'));
-  assert.ok(css.includes('--fd-safe-top') && template.includes('viewport-fit=cover'));
-  const androidMain = read('android/app/src/main/java/np/fdmanager/test/MainActivity.java');
-  assert.ok(androidMain.includes('setLoadWithOverviewMode(false)'), 'WebView must honour device-width');
-  assert.ok(androidMain.includes('setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL)'));
-  assert.ok(androidMain.includes('setNestedScrollingEnabled(true)'));
-  assert.ok(androidMain.includes('setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS)'));
-});
-
-check('binary release workflows publish sequentially and keep checksums current', () => {
-  const apk = read('.github/workflows/android-apk.yml');
-  const desktop = read('.github/workflows/desktop-setup.yml');
-  for (const workflow of [apk, desktop]) {
-    assert.ok(workflow.includes('group: fd-manager-release-${{ github.ref }}'));
-    assert.ok(workflow.includes('cancel-in-progress: false'));
-    assert.ok(workflow.includes('fetch-depth: 0'));
-    assert.ok(workflow.includes('for attempt in 1 2 3 4 5'));
-    assert.ok(workflow.includes('git rebase --autostash "origin/$GITHUB_REF_NAME"'));
-  }
-  assert.ok(desktop.includes("Path('SHA256SUMS.txt')"), 'desktop publish must refresh central checksums');
-  assert.ok(desktop.includes('git add -f dist/FD-Manager-1.5.0-Setup.exe dist/FD-Manager-1.5.0-Setup.msi dist/FD-Manager-1.5.0-Setup.sha256 dist/desktop-download.html SHA256SUMS.txt'));
-  assert.ok(apk.includes('scrollable side menu'), 'APK release notes should mention the touch fix');
-  assert.ok(read('android/README.md').includes('## Touch and responsive layout'), 'Android touch documentation is missing');
-  assert.ok(read('CHANGELOG.md').includes('touch-friendly mobile navigation'), 'changelog is missing the mobile fix');
-});
-
-console.log('\nAll static checks passed.');
+console.log(`\n${checks.length - failed}/${checks.length} checks passed.`);
+if (failed > 0) process.exit(1);

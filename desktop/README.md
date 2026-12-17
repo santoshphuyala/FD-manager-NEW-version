@@ -17,17 +17,17 @@ The CI installers are **unsigned test builds**. Windows SmartScreen may warn. Us
 
 ## Build in CI
 
-The workflow runs on `windows-latest`, which provides WebView2, WiX Toolset 3.14 and NSIS 3.10. It:
+The workflow runs on `windows-latest` on pushes to `main` (or manual `workflow_dispatch`), which provides WebView2, WiX Toolset 3.14 and NSIS 3.10. It:
 
 1. installs Node 22 and Rust stable;
-2. runs `npm ci && npm run verify` from the repository root;
+2. runs `npm ci && npm run verify && git diff --exit-code index.html` from the repository root;
 3. installs the pinned Tauri CLI with `npm ci` in `desktop/`;
 4. copies the generated `index.html` into `desktop/frontend/`;
 5. runs `npm run build`, which invokes Tauri CLI 2.13.1 with `--ci --no-sign --ignore-version-mismatches --bundles nsis,msi`;
-6. renames the two installers, generates checksums and a download page;
-7. uploads the Actions artifact, attaches files to the prerelease, refreshes `SHA256SUMS.txt` for the rebuilt installers, and commits the `dist/` deliverables to the active branch. Both binary workflows share a publish concurrency group and retry with rebase before pushing, so APK and desktop commits cannot race.
+6. renames the two installers, generates checksums and a UTF-8/LF download page, and refreshes `SHA256SUMS.txt`;
+7. uploads the Actions artifact, commits and pushes the `dist/` deliverables and `SHA256SUMS.txt` to `main` (sharing a publish concurrency group with the Android workflow and retrying with rebase), and then attaches files to the prerelease.
 
-The Rust host pins `tauri = 2.13.1` and `tauri-build = 2.8.1`; the npm CLI is pinned to 2.13.1. `tauri.conf.json` uses a stable WiX upgrade code, per-user NSIS installation, English installer text and an embedded WebView2 bootstrapper.
+The Rust host pins `tauri = "=2.13.1"` and `tauri-build = "=2.8.1"` (the latest `tauri-build` 2.x crate compatible with `tauri` 2.13.1); the npm CLI is pinned to `2.13.1`. `src/lib.rs` registers an `offline-guard` plugin via `on_navigation` that rejects external origins, and `tauri.conf.json` sets `withGlobalTauri: false`, `allowDowngrades: false`, a stable WiX upgrade code, per-user NSIS installation, English installer text and an embedded WebView2 bootstrapper.
 
 ## Build locally
 
@@ -46,7 +46,7 @@ Outputs are under `desktop/target/release/bundle/nsis/` and `desktop/target/rele
 
 ## Legacy MSI provenance
 
-`../FD-Manager-1.4.0-tauri.msi` remains a 1,900,544-byte legacy, unsigned and unverified WiX/MSI OLE compound file. `../SHA256SUMS.txt` records its digest; `.gitattributes` marks `.msi` and `.exe` files as binary. It had no Tauri source, signing certificate or reproducible recipe when reviewed. **Do not treat the legacy MSI as trustworthy.** The new CI-built installers come from this source tree but do not reproduce the legacy MSI byte-for-byte.
+The legacy 1,900,544-byte, unsigned and unverified `../FD-Manager-1.4.0-tauri.msi` file (which had no matching source or reproducible recipe) has been removed from the repository and `../SHA256SUMS.txt`. `.gitattributes` marks `.msi`, `.exe`, `.apk` and image files as binary and enforces LF line endings on text files.
 
 ## What the scaffold contains
 

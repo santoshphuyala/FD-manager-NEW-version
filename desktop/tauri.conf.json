@@ -7,6 +7,7 @@
     "frontendDist": "./frontend"
   },
   "app": {
+    "withGlobalTauri": false,
     "windows": [
       {
         "label": "main",
@@ -42,7 +43,7 @@
         "type": "embedBootstrapper",
         "silent": true
       },
-      "allowDowngrades": true,
+      "allowDowngrades": false,
       "wix": {
         "language": "en-US",
         "version": "1.5.0.0",
