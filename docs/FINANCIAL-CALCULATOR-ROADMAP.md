@@ -1,8 +1,8 @@
 # Additional financial calculators — implementation plan
 
 - **Status:** All four phases implemented; manual browser smoke test pending
-- **Date:** 2026-12-14
-- **Baseline:** PR #1 merged into `main`; after all four phases, `npm run verify` passes with 20 static checks and 45 Node tests.
+- **Date:** 2026-12-17
+- **Baseline:** All four phases implemented; further hardened in the 2026-12-17 review (strict numeric validation, 1-period advance EMI, `maturityDate` override, `k + 1 < periods` step-up guard, safe-integer paisa overflow guards, and zero inline event handlers). See `BUG-REPORT.md` for current `npm run verify` counts.
 - **Decisions captured from the product owner:**
 
 - Add **all three calculator families**, phased rather than in one large change.
@@ -50,7 +50,7 @@
 | `src/app.js` | Calculator registry, UI tabs, date adapter integration, scenario CRUD, bilingual copy, CSV/print output, boot/backup/clear-all wiring. Extract the current `renderCalculator()` body to `renderFdInterestCalculator()` and make `renderCalculator()` the hub dispatcher. |
 | `src/app.css` | Add tab, scenario-list, result-grid and schedule-table styles; reuse existing card/stat/table primitives. |
 | `src/index.template.html` | No structural change; the CSP placeholders stay as they are. |
-| `scripts/build.js` | Concatenate `src/finance-calculators.js` **before** `src/app.js` into the single inline script. Compute the CSP hash over the combined bytes. Keep refusing any `</script>` and any inline handler other than `event.stopPropagation()`. |
+| `scripts/build.js` | Concatenate `src/finance-calculators.js` **before** `src/app.js` into the single inline script, inject `APP_VERSION` from `package.json`, and compute the CSP hash over the combined bytes. Refuse any `</script>` and any inline `on*=` event handler attribute. |
 | `scripts/check.js` | Scan the combined source bundle for duplicate declarations and forbidden patterns; add checks for calculator registry, scenario sanitisation and backup wiring. |
 | `tests/finance-calculators.test.js` | **New.** Direct unit tests of the pure engine, including BS/AD date cases and zero/near-zero interest. |
 | `tests/calculator-storage.test.js` | **New.** Scenario validation, atomic save/delete, backup merge/replace and fallback persistence tests through the existing VM harness. |
@@ -117,7 +117,7 @@ The hub renders:
 4. a saved-scenario panel with Load / Rename / Duplicate / Delete;
 5. Save / Save as / Reset actions, plus CSV and Print where a schedule exists.
 
-Wire handlers with `.addEventListener()` or `.onclick` assignments. **Do not add new inline HTML event attributes**: the CSP allows exactly one inline handler body, `event.stopPropagation()`.
+Wire handlers with `.addEventListener()`, delegated `data-*` attributes (e.g. `data-stop`), or `.onclick` assignments. **Do not add inline HTML `on*=` event attributes**: the CSP has no `'unsafe-hashes'` and `scripts/build.js` rejects all inline handlers.
 
 ### 2.5 Scenario persistence
 

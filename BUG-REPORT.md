@@ -1,62 +1,56 @@
 # FD Manager — review and verification report
 
-**Date:** 2026-12-14
-**Reviewed artifact:** `index.html` generated from `src/` by `scripts/build.js`
-**Scope:** source review, logic tests, static checks, repository hygiene, the complete four-phase financial calculator expansion, the Android debug test wrapper including release publishing, backup/restore verification, display-cutout fixes, touch-friendly/responsive mobile navigation, and the CI-built Tauri 2 Windows setup on the current branch.
+**Date:** 2026-12-17
+**Reviewed artifact:** `index.html` generated from `src/` by `scripts/build.js` (version `1.5.0`)
+**Scope:** full source review and remediation of the 13 ranked findings covering inverted `diffDays*` bugs, calculator engine edge cases, finance/calendar calculations, IndexedDB/fallback storage and recovery, XSS/CSP/inline-handler removal, backup/import parity, PIN lock hardening, UI/history-stack/dialog lifecycle, Android WebView hardening, Tauri 2 desktop offline guard, CI workflow safety, legacy MSI removal, UTF-8/LF normalization, regression tests, and documentation.
 
-> This report supersedes the 2026-12-10 report. That report reviewed a differently named standalone HTML file, claimed ~300 UI interactions with no JS exceptions, listed untracked Android/Windows deliverables, and documented debug keystore credentials. None of those claims or artifacts are relied on here.
+> This report supersedes the 2026-12-10 and 2026-12-14 reports. Earlier claims of ~300 UI interactions with no JS exceptions remain unverified without browser automation and are **not** carried forward.
 
 ## Summary
 
-All 14 findings from the ranked review were remediated. The app remains one offline HTML file, but is now built reproducibly from `src/`, covered by Node VM tests and static checks, and guarded by a hash-based Content Security Policy.
+The 13 ranked findings from the 2026-12-17 review have been remediated alongside the 14 earlier 2026-12-14 findings (see `docs/REVIEW-FINDINGS.md`):
 
-The most important corrections:
+1. **Inverted `diffDays*` date comparisons fixed** across `computeFdInterestSchedule`, `needsAttention`, `runAnalysis` snoozed filter, `reconcileDep` / `reconciliation` loose receipts, `exportIcs` future payout filtering, and `maturedBanner` oldest-delay calculation.
+2. **Calculator engine hardened (`src/finance-calculators.js`):** 1-period `advance` EMI settles `opening` cleanly; `assertNumber` rejects `null`, booleans, and blank strings; `recurringDepositSchedule` supports optional `maturityDate`, guards `k + 1 < periods` step-up, and rejects paisa overflow (along with `goalProjection`).
+3. **Finance & calendar accuracy (`src/app.js`):** exact compound delta in `runInterestFor`; FY accrual clipped to `[fyS, fyNext)` with per-FD TDS in `runAnalysis`; `quarterInterestCard` uses `accrueBetween`; `expectedInstallments` supports >40 installments and actual/365 parity for monthly/yearly payouts; AD month-end clamping in `calendarMonthsBetween`; BS range upper-bound enforcement (`2000–2199`); finite/negative/large-crore handling in `amountInWords` / `amountInWordsNe`; principal-weighted `avgRate`; local-date `todayAd*`; `fmtPct` avoids rounding half-percents.
+4. **Storage & atomicity (`src/app.js`):** IndexedDB v3 replaces the legacy `maturity` index with `maturityDate`; `tx`/`txMulti` abort on throw; caller errors do not degrade `STORAGE_MODE`; `recoverFallbackIntoIDB()` restores `dirtyFromFallback` snapshots on boot; `syncFallbackFromIDB()` retries without attachments on quota error; commit-before-mutate enforced across forms, renewals, trash, loans, quotes, certs, settings, PIN and clear-all (which also clears auxiliary stores).
+5. **Security & CSP (`src/app.js`, `src/index.template.html`, `scripts/build.js`):** removed all inline `on*=` handlers (replaced with delegated `data-stop`), dropped `'unsafe-hashes'` and ignored `frame-ancestors 'none'` from `<meta>` CSP, tightened `safeBase64` and `safeDataImageUrl` (2 MB cap), added `esc()` to all remaining `.id`/`.key` attribute interpolations and `bsKeyToShort`/`fyLabel` sites, and replaced stray `₹` glyphs with `₨`.
+6. **Backup/import & PIN (`src/app.js`):** `buildBackupCommit` and `restoreEncrypted` preserve `brand`, `taxRates`, `aiBench`, `accent`, `interestRuns` and `calcScenarios` with merge/replace parity and 25 MB cap; `runImport` remaps `append` IDs and dedupes in-batch `merge` duplicates; PIN changes require `verifyCurrentPinPrompt`, `requireSubtleCrypto()` gives an explicit secure-context error, `#app` is marked `inert` while locked, duplicate `lockApp()` calls are ignored, and `boot()` locks before hiding `#bootScreen`.
+7. **UI, navigation & dead code (`src/app.js`, `src/app.css`):** unified `popstate` handling for drawer (`fdDrawer`) and modal (`fdModal`); `confirmDialog`/`promptDialog` settle reliably on dismiss; `Modal` cleans up Android `printHtml`; removed dead `diffDaysJs2`/`liveStatus`/`NAV_GROUPS`/`renderPlannedCalculator`/`diffFields`/`L4`/`showAudit`/`isDesktopShell` and unimplemented `#autoStartBtn`/`#bAudit` controls; wired `#bEncBackup` and `#autoLock` idle reset; bridged all four `--fd-safe-*` CSS variables and lifted `#toastHost` z-index.
+8. **Android & Desktop wrappers:** hardened `MainActivity.java` (4-side insets, API 33+ `OnBackInvokedCallback`, API 26+ `onRenderProcessGone`, full `WebView` teardown, tightened `isLocal`, security headers including `X-Frame-Options: DENY`, 32 MiB `saveBase64` cap, `MediaStore` orphan cleanup, `printPage` guard), added `values-v27`/`values-v28` styles and `data_extraction_rules.xml`, synced `build.gradle` `versionName` with `package.json` with dynamic `versionCode` and optional release signing, added `offline_guard` (`on_navigation`) in `desktop/src/lib.rs`, and set `withGlobalTauri: false` and `allowDowngrades: false` in `desktop/tauri.conf.json` (keeping `tauri-build = "=2.8.1"`, the latest `tauri-build` 2.x release compatible with `tauri = "=2.13.1"`).
+9. **CI, repo hygiene & artifacts:** restricted binary auto-publish workflows to `main` (plus `workflow_dispatch`), checked `git diff --exit-code index.html`, pushed git commits before creating GitHub Releases, cached/restored the Android debug keystore, updated `SHA256SUMS.txt` in `android-apk.yml`, forced UTF-8/LF writes in Python steps, expanded `.gitattributes` (`eol=lf`, `*.apk binary`, images), re-encoded `dist/desktop-download.html` from cp1252/CRLF to UTF-8/LF, and removed the unverified legacy `FD-Manager-1.4.0-tauri.msi`.
 
-1. Cumulative-FD interest now uses one compounding model everywhere; `depositMath()` accepts canonical BS date-key strings and rejects invalid references.
-2. Stored backup HTML injection paths were closed: data-URI logos/attachments are canonicalised and escaped; modal titles/messages, confirmations and insights are escaped; CSP blocks unauthorised inline script.
-3. The PIN is explicitly a **screen lock**, not data encryption. New PINs use PBKDF2-SHA256 with a random salt and a persisted escalating lockout; legacy fast hashes upgrade on first successful unlock.
-4. A blocked IndexedDB no longer turns writes into volatile memory. A durable localStorage shadow is kept in sync; if no durable backend exists, writes fail loudly.
-5. Replace/restore, trash/undelete, clear-all, bank rename and certificate deletion are atomic through `Store.commit()`.
-6. 467 lines of shadowed duplicate function definitions were removed from the monolith.
-7. CSV/ICS injection guards, tax/reconciliation constants, import/form validation, profile-map preview and restore mode selection were corrected.
-8. Tests, CI, README, LICENSE, build docs, `.gitignore`, `.gitattributes`, a refreshed bug report and a Tauri 2 source scaffold/checksum for the legacy MSI were added.
-9. A four-tab calculator hub with pure EMI, RD/SIP and goal-planning engines, a BS/AD date adapter, saved scenarios, v3 backup support, accessibility/mobile polish and a 1.5.0 version bump were added; the original FD interest calculator is preserved as a tab.
+## Verification performed (2026-12-17, Node v22.22.3)
 
-The mobile APK drawer now has a fixed close header and a dedicated touch-scrollable region for all 18 navigation options. The WebView honours device-width, controls have 44px+ targets, and scrim, Escape and hardware back close the drawer without losing the underlying page state.
+- `npm run build` — regenerated `index.html` deterministically from `src/` (byte-for-byte verified across two consecutive builds).
+- `npm run check` — static checks (`scripts/check.js`, with fixed line-number reporting, `node --check` on all JS files, same-origin API guard, and `backend/` presence checks) all passed.
+- `npm test` — `node:test` suites across `tests/*.test.js` (including `tests/regressions.test.js`, `tests/api-store.test.js`, async `popstate`/modal assertions in `tests/mobile-navigation.test.js`, `JSON.parse` prototype-pollution probe in `tests/calculator-storage.test.js`, and IDB abort rollback / `asyncHistory` in `tests/helpers/load-app.js`) all passed.
+- `backend/.venv/bin/pytest backend/tests` — FastAPI + SQLite backend integration tests (health, CSP rewrite & script-hash preservation, CRUD, summary, validation/prototype-pollution, atomic commit rollback, backup/restore preserving PIN keys, optional API token auth, body-size limit, and restart persistence) passed.
+- `sha256sum -c SHA256SUMS.txt` — all 3 tracked deliverables (`dist/FD-Manager-1.5.0-Setup.exe`, `dist/FD-Manager-1.5.0-Setup.msi`, `dist/FD-Manager-1.5.0-debug.apk`) verified `OK`.
+- `python3` byte check — `dist/desktop-download.html` verified valid UTF-8 with zero CR bytes.
 
-See `docs/REVIEW-FINDINGS.md` for the full finding-to-fix map.
+## Blocked / not locally verified
 
-## Verification performed
-
-- `node --check src/app.js` and `node --check src/finance-calculators.js` — JavaScript syntax OK.
-- `npm run build` — regenerated `index.html` (747,201 bytes, CSP script hash `sha256-qV0tKziliIK2DKYyqJUPuv2y2wvvADT9Ze9cpj6Pk+A=`) over the combined calculator engine + app script.
-- `npm run check` — all 22 static checks passed, including the original 14 plus calculator engine/hub, scenario sanitisation/backup/clear-all, safe EMI CSV/print/scenario wiring, RD/SIP and goal engines, all-ready tabs, accessibility/export checks, Android wrapper/workflow presence, release/commit publishing, file chooser, `FileReader` backup reading, safe-area CSS, scrollable/touch-sized mobile navigation and serialized/checksum-safe binary publishing.
-- `npm test` — 48/48 Node `node:test` assertions passed across `tests/finance.test.js`, `tests/security.test.js`, `tests/storage.test.js`, `tests/finance-calculators.test.js`, `tests/calculator-storage.test.js`, `tests/android-backup-restore.test.js` and `tests/mobile-navigation.test.js`. These cover the original finance/security/storage behaviour plus EMI, RD/SIP and goal maths, inverse goal solvers, BS/AD date helpers, typed scenarios for all four tools, atomic persistence, fallback reload, v2 compatibility, v3 backup round trips, the Android export bridge, `FileReader` text reading, a full Android backup/restore round trip, the scrollable drawer markup, accessible drawer state and hardware-back/popstate closing.
-- `npm run verify` — build + static checks + tests all passed on 2026-12-14 with Node v22.22.3. The same command runs in `.github/workflows/ci.yml` on pushes and pull requests.
-- `.github/workflows/android-apk.yml` — builds a debug-signed APK from the generated `index.html` on relevant pushes or manual dispatch, attaches the APK/checksum to a per-commit prerelease GitHub Release, and commits the APK, checksum and `download.html` under `dist/`.
-- `.github/workflows/desktop-setup.yml` — builds unsigned Tauri 2 NSIS `.exe` and WiX `.msi` Windows setup files on `windows-latest`, attaches them plus checksums and a download page to a per-commit prerelease, refreshes `SHA256SUMS.txt`, and commits those deliverables under `dist/`. Both binary workflows share a concurrency group and rebase/retry before pushing, preventing publish races. CI does not execute or sign the installers.
-- `SHA256SUMS.txt` — records the legacy MSI and both CI-built installers; `scripts/check.js` now verifies every listed binary checksum.
-
-No browser automation was run. No browser, device or Windows installer automation is available in this environment or CI; the desktop workflow builds installers but does not execute them. The prior ~300-interaction/no-exception claim is **not** carried forward; manual UI, device and installer smoke tests should be recorded separately before any release.
+- **Android build (`java`, `gradle`, Android SDK):** not installed in the sandbox, so `MainActivity.java`, XML resources, and `android/app/build.gradle` were not compiled into an APK locally.
+- **Desktop Tauri build (`cargo`, `rustc`, Windows / WiX / NSIS):** not installed in the sandbox, so `desktop/src/lib.rs` was not compiled, `desktop/Cargo.lock` could not be generated, and `.exe`/`.msi` installers were not rebuilt locally.
+- **Browser / E2E / device testing (`playwright`, `chromium`, physical device):** not installed in the sandbox or CI.
+- **Checked-in `dist/FD-Manager-1.5.0-*` binaries:** remain at their last CI-built state (matching `SHA256SUMS.txt`) until CI rebuilds them after these changes are pushed/merged to `main` (or dispatched manually).
 
 ## Known limitations and non-claims
 
-- The PIN screen lock does **not** encrypt IndexedDB/localStorage contents. Use an encrypted JSON backup for confidentiality; it uses PBKDF2-SHA256 (150,000 iterations) + AES-GCM.
-- The localStorage fallback is a whole-state snapshot; very large attachment collections may exceed its quota. The app warns when the shadow copy cannot be refreshed and refuses silent volatile writes.
-- `FD-Manager-1.4.0-tauri.msi` is an unsigned legacy WiX/MSI artifact. `SHA256SUMS.txt` records its digest, but no signature, original build recipe or reproducible source was available. Treat it as unverified.
-- `desktop/` is a Tauri 2 Windows build that is CI-built, checksummed and attached to a prerelease, but is unsigned and not SmartScreen-validated. It bundles the generated `index.html`; see `desktop/README.md`.
-- A minimal Android WebView wrapper is tracked under `android/`. CI publishes each debug-signed build as a prerelease asset and a committed `dist/` deliverable. VM tests cover the Android export bridge, backup/restore file input and drawer/back state; manual device testing of the file picker, notch spacing, portrait/landscape drawer scrolling and IndexedDB persistence remains pending.
-- The calculator hub has four working tabs: FD interest (BS-only) and Loan / EMI, RD / SIP and Goal planner (BS or AD). Scenarios for unknown future tools are ignored on restore. Calculator results are estimates, not bank quotes; goal outputs are gross planning estimates with no TDS applied.
-- Tax defaults (6% individual / 15% organisation) and `RECON_TOL` (30 days) are configuration defaults, not legal advice; banks may use different interest-day conventions. Verify with the bank before financial decisions.
+- The PIN screen lock does **not** encrypt IndexedDB/localStorage contents. Use an encrypted JSON backup for confidentiality (PBKDF2-SHA256 150,000 iterations + AES-GCM).
+- The localStorage fallback is a whole-state snapshot; if binary attachments exceed quota, the shadow copy is saved without attachments (`attachmentsOmitted: true`) and a warning is surfaced.
+- CI-built desktop installers are unsigned and not SmartScreen-validated; `desktop/Cargo.lock` is not yet committed (so transitive Rust dependencies can drift until generated on a Rust host).
+- Tax defaults (6% individual / 15% organisation) and `RECON_TOL` (30 days) are defaults, not legal or banking advice.
 - No open-source license is granted; see `LICENSE`.
 
 ## Release checklist
 
-- [x] Run `npm run verify` from a clean checkout (passed 2026-12-14).
-- [ ] Open the generated `index.html` in a real browser and smoke-test: add/edit FD, quick entry, backup/restore, CSV/XLSX/ICS/PDF export, PIN set/unlock, Settings storage indicator, import preview and profile mapping; switch all four calculator tabs, change BS↔AD on EMI/RD-SIP/Goal, exercise RD/SIP date-driven mode and goal solve-for modes, save/load/rename/duplicate/delete scenarios and export CSV/print views for EMI, RD/SIP and Goal planner.
-- [ ] Confirm IndexedDB persistence across reload; simulate a blocked IndexedDB and confirm the localStorage fallback warning; round-trip v2 and v3 backups, including merge/replace and scenarios for all four calculator tools.
-- [ ] Install the CI-built debug APK on an Android 7+ device/emulator and smoke-test offline startup, IndexedDB persistence, native exports, print and hardware back.
-- [ ] Install both CI-built desktop setup files on a clean Windows 10/11 machine; verify offline startup, IndexedDB persistence, backup/restore, exports, print, and clean uninstall/upgrade behaviour.
-- [ ] On a notched device, verify the top-bar buttons and side drawer are fully tappable in portrait and landscape; open the ☰ menu, scroll to all 18 options (including Trash and Settings), confirm the close button stays visible, close with scrim/Escape/hardware back, and export then restore a v3 backup through the Android file picker.
-- [ ] Record manual UI results here with browser/device and OS versions.
-- [ ] Independently verify or replace the legacy MSI before distributing it.
+- [x] Run `npm run verify` and `sha256sum -c SHA256SUMS.txt` (passed 2026-12-17).
+- [x] Remove legacy unverified `FD-Manager-1.4.0-tauri.msi` and update `SHA256SUMS.txt`.
+- [ ] Trigger CI (`android-apk.yml` and `desktop-setup.yml`) on `main` to compile and publish updated APK/EXE/MSI binaries reflecting the 2026-12-17 changes.
+- [ ] Optionally generate and commit `desktop/Cargo.lock` using Rust 1.92+.
+- [ ] Open the generated `index.html` in a real browser and smoke-test: add/edit FD, renew/settle, backup/restore (plain & encrypted, merge & replace), CSV/XLSX/ICS/PDF export, PIN set/change/unlock, Settings storage indicator, import preview and all four calculator tabs (BS↔AD, scenarios, CSV/print).
+- [ ] Confirm IndexedDB persistence across reload, fallback recovery after simulated IDB failure, and quota retry with large attachments.
+- [ ] Install the rebuilt debug APK on an Android 7+ device (and an Android 13+/15 notched device) to test 4-side insets, predictive back, file picker, exports, and renderer recovery.
+- [ ] Install both rebuilt desktop setup files on a clean Windows 10/11 machine and verify offline navigation blocking, upgrade/uninstall, and persistence.

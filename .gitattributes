@@ -1,6 +1,15 @@
-# Tracked Windows installers are binary artifacts; never text-diff or normalize them.
+# Default text files to LF so Windows runners and tools never introduce CRLF drift.
+* text=auto eol=lf
+
+# Tracked installers, packages and images are binary artifacts; never diff or normalize them.
 *.msi binary
 *.exe binary
+*.apk binary
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
 
 # The single-file app is generated from src/ by scripts/build.js.
 index.html linguist-generated

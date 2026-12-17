@@ -1,11 +1,13 @@
 package np.fdmanager.test;
 
 import android.annotation.SuppressLint;
+import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,7 +19,11 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.DisplayCutout;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -26,6 +32,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -35,17 +43,24 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
-/** Minimal offline WebView shell for testing the generated single-file app. */
+/** Minimal offline WebView shell for the generated single-file app. */
 public final class MainActivity extends Activity {
     private static final String HOST = "fd-manager.local";
     private static final String BASE_URL = "https://" + HOST + "/";
     private static final int REQUEST_FILE_CHOOSER = 1001;
+    private static final int MAX_SAVE_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_SAVE_BASE64_CHARS = ((MAX_SAVE_BYTES + 2) / 3) * 4 + 4096;
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private OnBackInvokedCallback backInvokedCallback;
     private int safeAreaTopDp = 0;
+    private int safeAreaBottomDp = 0;
+    private int safeAreaLeftDp = 0;
+    private int safeAreaRightDp = 0;
     private boolean pageFinished = false;
 
     @Override
@@ -57,7 +72,9 @@ public final class MainActivity extends Activity {
 
         webView = new WebView(this);
         setContentView(webView);
-        getWindow().setStatusBarColor(Color.parseColor("#5B45E0"));
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            getWindow().setStatusBarColor(Color.parseColor("#5B45E0"));
+        }
         webView.setBackgroundColor(Color.WHITE);
 
         WebSettings settings = webView.getSettings();
@@ -97,7 +114,7 @@ public final class MainActivity extends Activity {
                     Intent intent = params.createIntent();
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
                     startActivityForResult(
-                            Intent.createChooser(intent, "Select backup file"),
+                            Intent.createChooser(intent, "Select file"),
                             REQUEST_FILE_CHOOSER);
                     return true;
                 } catch (Exception e) {
@@ -107,10 +124,26 @@ public final class MainActivity extends Activity {
                 }
             }
         });
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback = this::handleBackNavigation;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    backInvokedCallback);
+        }
+
         configureWindowInsets();
         webView.addJavascriptInterface(new AndroidHost(), "AndroidHost");
         webView.setWebViewClient(new LocalWebViewClient());
         webView.loadUrl(BASE_URL);
+    }
+
+    private void handleBackNavigation() {
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            finish();
+        }
     }
 
     @Override
@@ -139,15 +172,43 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (filePathCallback != null) filePathCallback.onReceiveValue(null);
-        filePathCallback = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backInvokedCallback);
+            backInvokedCallback = null;
+        }
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
+        destroyWebView();
         super.onDestroy();
+    }
+
+    private void destroyWebView() {
+        if (webView == null) return;
+        WebView view = webView;
+        webView = null;
+        pageFinished = false;
+        try {
+            view.stopLoading();
+            view.removeJavascriptInterface("AndroidHost");
+            view.setWebChromeClient(null);
+            view.setWebViewClient(new WebViewClient());
+            view.loadUrl("about:blank");
+            ViewParent parent = view.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(view);
+            }
+            view.destroy();
+        } catch (Exception ignored) {
+            // Best-effort cleanup during teardown or renderer crash.
+        }
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (webView.canGoBack()) {
+        if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
             super.onBackPressed();
@@ -157,31 +218,66 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void configureWindowInsets() {
         webView.setOnApplyWindowInsetsListener((view, insets) -> {
-            int top = insets.getSystemWindowInsetTop();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                DisplayCutout cutout = insets.getDisplayCutout();
-                if (cutout != null) top = Math.max(top, cutout.getSafeInsetTop());
+            int top;
+            int bottom;
+            int left;
+            int right;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                top = bars.top;
+                bottom = bars.bottom;
+                left = bars.left;
+                right = bars.right;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+                left = insets.getSystemWindowInsetLeft();
+                right = insets.getSystemWindowInsetRight();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    DisplayCutout cutout = insets.getDisplayCutout();
+                    if (cutout != null) {
+                        top = Math.max(top, cutout.getSafeInsetTop());
+                        bottom = Math.max(bottom, cutout.getSafeInsetBottom());
+                        left = Math.max(left, cutout.getSafeInsetLeft());
+                        right = Math.max(right, cutout.getSafeInsetRight());
+                    }
+                }
             }
             float density = getResources().getDisplayMetrics().density;
-            safeAreaTopDp = Math.round(top / (density == 0 ? 1 : density));
-            applySafeAreaTop();
+            float scale = density == 0 ? 1f : density;
+            safeAreaTopDp = Math.round(top / scale);
+            safeAreaBottomDp = Math.round(bottom / scale);
+            safeAreaLeftDp = Math.round(left / scale);
+            safeAreaRightDp = Math.round(right / scale);
+            applySafeAreaInsets();
             return insets;
         });
         webView.requestApplyInsets();
     }
 
-    private void applySafeAreaTop() {
+    private void applySafeAreaInsets() {
         if (!pageFinished || webView == null) return;
-        webView.evaluateJavascript(
-                "document.documentElement.style.setProperty('--fd-safe-top', '" + safeAreaTopDp + "px')",
-                null);
+        String js = String.format(
+                Locale.US,
+                "(function(s){s.setProperty('--fd-safe-top','%dpx');"
+                        + "s.setProperty('--fd-safe-bottom','%dpx');"
+                        + "s.setProperty('--fd-safe-left','%dpx');"
+                        + "s.setProperty('--fd-safe-right','%dpx');})"
+                        + "(document.documentElement.style);",
+                safeAreaTopDp, safeAreaBottomDp, safeAreaLeftDp, safeAreaRightDp);
+        webView.evaluateJavascript(js, null);
     }
 
     private static Map<String, String> responseHeaders() {
         Map<String, String> headers = new HashMap<>();
         headers.put("Cache-Control", "no-store");
         headers.put("X-Content-Type-Options", "nosniff");
+        headers.put("X-Frame-Options", "DENY");
         headers.put("Referrer-Policy", "no-referrer");
+        headers.put("Cross-Origin-Opener-Policy", "same-origin");
+        headers.put("Cross-Origin-Resource-Policy", "same-origin");
+        headers.put("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
         return headers;
     }
 
@@ -213,8 +309,10 @@ public final class MainActivity extends Activity {
 
     private static boolean isLocal(Uri url) {
         return url != null
-                && HOST.equals(url.getHost())
-                && "https".equalsIgnoreCase(url.getScheme());
+                && "https".equalsIgnoreCase(url.getScheme())
+                && HOST.equalsIgnoreCase(url.getHost())
+                && url.getPort() == -1
+                && url.getUserInfo() == null;
     }
 
     private void showToast(String message) {
@@ -232,7 +330,10 @@ public final class MainActivity extends Activity {
             }
         }
         String safe = out.toString().trim();
-        if (safe.isEmpty() || ".".equals(safe) || "..".equals(safe)) {
+        while (safe.startsWith(".")) {
+            safe = safe.substring(1).trim();
+        }
+        if (safe.isEmpty()) {
             safe = "fd-manager-export.bin";
         }
         if (safe.length() > 120) {
@@ -276,7 +377,21 @@ public final class MainActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
             pageFinished = true;
-            applySafeAreaTop();
+            applySafeAreaInsets();
+        }
+
+        @Override
+        @TargetApi(Build.VERSION_CODES.O)
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            if (view != webView) {
+                return false;
+            }
+            destroyWebView();
+            if (!isFinishing() && !isDestroyed()) {
+                showToast("Reloading FD Manager…");
+                recreate();
+            }
+            return true;
         }
     }
 
@@ -298,7 +413,13 @@ public final class MainActivity extends Activity {
                 if (comma < 0 || !dataUrl.substring(0, comma).contains(";base64")) {
                     throw new IllegalArgumentException("Expected base64 data");
                 }
+                if (dataUrl.length() - (comma + 1) > MAX_SAVE_BASE64_CHARS) {
+                    throw new IllegalArgumentException("File exceeds the 32 MB export limit");
+                }
                 byte[] bytes = Base64.decode(dataUrl.substring(comma + 1), Base64.DEFAULT);
+                if (bytes.length > MAX_SAVE_BYTES) {
+                    throw new IllegalArgumentException("File exceeds the 32 MB export limit");
+                }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentValues values = new ContentValues();
@@ -307,13 +428,22 @@ public final class MainActivity extends Activity {
                     values.put(MediaStore.Downloads.IS_PENDING, 1);
                     Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                     if (uri == null) throw new IOException("Download collection is unavailable");
-                    try (OutputStream output = getContentResolver().openOutputStream(uri)) {
-                        if (output == null) throw new IOException("Could not open download");
-                        output.write(bytes);
+                    try {
+                        try (OutputStream output = getContentResolver().openOutputStream(uri)) {
+                            if (output == null) throw new IOException("Could not open download");
+                            output.write(bytes);
+                        }
+                        values.clear();
+                        values.put(MediaStore.Downloads.IS_PENDING, 0);
+                        getContentResolver().update(uri, values, null, null);
+                    } catch (Exception writeErr) {
+                        try {
+                            getContentResolver().delete(uri, null, null);
+                        } catch (Exception ignored) {
+                            // Best-effort removal of incomplete pending entry.
+                        }
+                        throw writeErr;
                     }
-                    values.clear();
-                    values.put(MediaStore.Downloads.IS_PENDING, 0);
-                    getContentResolver().update(uri, values, null, null);
                 } else {
                     File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
                     if (dir == null) throw new IOException("App storage is unavailable");
@@ -333,6 +463,7 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void printPage() {
             runOnUiThread(() -> {
+                if (webView == null || isFinishing() || isDestroyed()) return;
                 try {
                     PrintManager manager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
                     if (manager == null) {

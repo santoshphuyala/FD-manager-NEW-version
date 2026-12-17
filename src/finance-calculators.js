@@ -20,8 +20,22 @@ const FINANCE_CALC = (() => {
   const round2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
   const toPaise = n => Math.round((n + Number.EPSILON) * 100);
   const fromPaise = p => p / 100;
+  function assertSafePaise(value) {
+    if (!Number.isSafeInteger(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+      throw new Error('Calculated amount exceeds safe precision limit');
+    }
+    return value;
+  }
 
   function assertNumber(name, value, min, max, integer = false) {
+    if (
+      typeof value === 'boolean' ||
+      value === null ||
+      (typeof value !== 'number' && typeof value !== 'string') ||
+      (typeof value === 'string' && value.trim() === '')
+    ) {
+      throw new Error(name + ' is invalid');
+    }
     const n = Number(value);
     if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) {
       throw new Error(name + ' is invalid');
@@ -89,8 +103,10 @@ const FINANCE_CALC = (() => {
       ? principal / periods
       : principal * i / (1 - Math.pow(1 + i, -periods));
     const regular = timing === 'advance' ? ordinary / (1 + i) : ordinary;
-    let regularPaise = Math.max(1, toPaise(regular));
-    let balance = toPaise(principal);
+    let balance = assertSafePaise(toPaise(principal));
+    let regularPaise = timing === 'advance' && periods === 1
+      ? balance
+      : Math.max(1, assertSafePaise(toPaise(regular)));
     const rows = [];
 
     for (let k = 0; k < periods; k++) {
@@ -103,7 +119,7 @@ const FINANCE_CALC = (() => {
         paymentPaise = 0;
       } else if (timing === 'advance' && k === 0) {
         // First instalment is paid on the start date; no interest has accrued.
-        paymentPaise = Math.min(regularPaise, opening);
+        paymentPaise = k === periods - 1 ? opening : Math.min(regularPaise, opening);
         principalPaise = paymentPaise;
       } else {
         interestPaise = Math.round(opening * i);
@@ -177,23 +193,24 @@ const FINANCE_CALC = (() => {
       throw new Error('dueDates must contain one canonical date per period');
     }
     const dueDates = x.dueDates.map(assertDateKey);
+    const explicitMaturityDate = x.maturityDate == null || x.maturityDate === '' ? null : assertDateKey(x.maturityDate);
     const compRate = periodRate(annualRate, cpy, rateConversion);
     const growth = Math.pow(1 + compRate, cpy / ppy);
     const i = growth - 1;
-    let balance = toPaise(initial);
-    let pmt = toPaise(contribution);
+    let balance = assertSafePaise(toPaise(initial));
+    let pmt = assertSafePaise(toPaise(contribution));
     const rows = [];
     for (let k = 0; k < periods; k++) {
       const opening = balance;
       const contrib = pmt;
       let interestPaise;
       if (timing === 'begin') {
-        const base = opening + contrib;
-        interestPaise = Math.round(base * i);
-        balance = base + interestPaise;
+        const base = assertSafePaise(opening + contrib);
+        interestPaise = assertSafePaise(Math.round(base * i));
+        balance = assertSafePaise(base + interestPaise);
       } else {
-        interestPaise = Math.round(opening * i);
-        balance = opening + interestPaise + contrib;
+        interestPaise = assertSafePaise(Math.round(opening * i));
+        balance = assertSafePaise(opening + interestPaise + contrib);
       }
       rows.push({
         index: k + 1,
@@ -203,8 +220,8 @@ const FINANCE_CALC = (() => {
         interest: fromPaise(interestPaise),
         closing: fromPaise(balance)
       });
-      if ((k + 1) % ppy === 0 && stepUpRate > 0) {
-        pmt = Math.round(pmt * (1 + stepUpRate / 100));
+      if (k + 1 < periods && (k + 1) % ppy === 0 && stepUpRate > 0) {
+        pmt = assertSafePaise(Math.round(pmt * (1 + stepUpRate / 100)));
       }
     }
     const totalContributions = round2(initial + rows.reduce((sum, r) => sum + r.contribution, 0));
@@ -231,7 +248,7 @@ const FINANCE_CALC = (() => {
         totalInterest,
         maturityValue,
         effectiveAnnualYield: round2(effectiveAnnualYield * 100),
-        maturityDate: dueDates[dueDates.length - 1],
+        maturityDate: explicitMaturityDate || dueDates[dueDates.length - 1],
         truncatedTailDays
       },
       rows,
@@ -280,8 +297,8 @@ const FINANCE_CALC = (() => {
     const rawLabels = Array.isArray(x.yearLabels) ? x.yearLabels.slice(0, f.years) : [];
     const yearLabels = rawLabels.map((v, idx) => assertLabel(v, 'Year ' + (idx + 1)));
     while (yearLabels.length < f.years) yearLabels.push('Year ' + (yearLabels.length + 1));
-    let balance = toPaise(presentValue);
-    const contribPaise = toPaise(contribution);
+    let balance = assertSafePaise(toPaise(presentValue));
+    const contribPaise = assertSafePaise(toPaise(contribution));
     const rows = [];
     for (let y = 1; y <= f.years; y++) {
       const opening = balance;
@@ -289,15 +306,15 @@ const FINANCE_CALC = (() => {
       for (let k = 0; k < f.ppy; k++) {
         let interestPaise;
         if (f.timing === 'begin') {
-          const base = balance + contribPaise;
-          interestPaise = Math.round(base * f.j);
-          balance = base + interestPaise;
+          const base = assertSafePaise(balance + contribPaise);
+          interestPaise = assertSafePaise(Math.round(base * f.j));
+          balance = assertSafePaise(base + interestPaise);
         } else {
-          interestPaise = Math.round(balance * f.j);
-          balance = balance + interestPaise + contribPaise;
+          interestPaise = assertSafePaise(Math.round(balance * f.j));
+          balance = assertSafePaise(balance + interestPaise + contribPaise);
         }
-        yearContrib += contribPaise;
-        yearInterest += interestPaise;
+        yearContrib = assertSafePaise(yearContrib + contribPaise);
+        yearInterest = assertSafePaise(yearInterest + interestPaise);
       }
       const inflationFactor = Math.pow(1 + f.inflationRate / 100, y);
       rows.push({

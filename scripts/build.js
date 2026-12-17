@@ -18,32 +18,42 @@ const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 const sha256Base64 = value => crypto.createHash('sha256').update(value, 'utf8').digest('base64');
 
 function buildHtml() {
+  const pkg = JSON.parse(read('package.json'));
+  const version = String(pkg.version || '').trim();
+  if (!/^\d+\.\d+\.\d+/.test(version)) throw new Error(`Invalid package.json version: ${version}`);
+
   const css = read('src/app.css');
   const engine = read('src/finance-calculators.js');
-  const app = read('src/app.js');
+  let app = read('src/app.js');
+  const verRe = /^const APP_VERSION = "[^"]+";/m;
+  if (!verRe.test(app)) throw new Error('Missing APP_VERSION declaration in src/app.js');
+  app = app.replace(verRe, `const APP_VERSION = ${JSON.stringify(version)};`);
   const js = engine + '\n' + app;
   let html = read('src/index.template.html');
 
   if (/<\/style>/i.test(css)) throw new Error('src/app.css contains a closing </style> tag');
   if (/<\/script>/i.test(js)) throw new Error('combined src JavaScript contains a closing </script> tag');
 
-  const handlerBodies = [...js.matchAll(/\son[a-z]+="([^"]*)"/g)].map(m => m[1]);
-  const uniqueHandlers = [...new Set(handlerBodies)];
-  if (uniqueHandlers.length !== 1 || uniqueHandlers[0] !== 'event.stopPropagation()') {
-    throw new Error(`Unexpected inline event handlers: ${JSON.stringify(uniqueHandlers)}`);
+  const inlineHandlers = [
+    ...html.matchAll(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi),
+    ...js.matchAll(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi)
+  ].map(m => m[0].trim());
+  if (inlineHandlers.length) {
+    throw new Error(`Inline HTML event handlers are forbidden: ${JSON.stringify([...new Set(inlineHandlers)])}`);
   }
   const scriptHash = sha256Base64(js);
-  const handlerHash = sha256Base64(uniqueHandlers[0]);
 
-  for (const placeholder of ['__APP_CSS__', '__APP_JS__', '__SCRIPT_HASH__', '__HANDLER_HASH__']) {
+  for (const placeholder of ['__APP_CSS__', '__APP_JS__', '__SCRIPT_HASH__']) {
     if (!html.includes(placeholder)) throw new Error(`Missing ${placeholder} in src/index.template.html`);
+  }
+  if (html.includes('__HANDLER_HASH__') || html.includes('unsafe-hashes')) {
+    throw new Error('src/index.template.html must not contain __HANDLER_HASH__ or unsafe-hashes');
   }
   html = html
     .replace('/*__APP_CSS__*/', () => css)
     .replace('/*__APP_JS__*/', () => js)
-    .replace('__SCRIPT_HASH__', () => scriptHash)
-    .replace('__HANDLER_HASH__', () => handlerHash);
-  return { html, css, js, scriptHash, handlerHash, handlers: uniqueHandlers };
+    .replace('__SCRIPT_HASH__', () => scriptHash);
+  return { html, css, js, version, scriptHash, handlers: [] };
 }
 
 if (require.main === module) {

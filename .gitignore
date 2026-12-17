@@ -4,6 +4,12 @@ dist/*
 target/
 desktop/frontend/index.html
 desktop/gen/
+.venv/
+backend/.venv/
+backend/data/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 *.log
 .DS_Store
 Thumbs.db
