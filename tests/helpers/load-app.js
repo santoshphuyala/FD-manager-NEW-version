@@ -259,6 +259,7 @@ function loadApp(options = {}) {
     body, head, documentElement,
     title: '',
     readyState: 'loading',
+    visibilityState: 'visible',
     createElement: tag => fakeElement(tag),
     createTextNode: text => ({ textContent: text, nodeType: 3 }),
     addEventListener(type, fn) { if (!documentListeners.has(type)) documentListeners.set(type, []); documentListeners.get(type).push(fn); },
@@ -292,7 +293,7 @@ function loadApp(options = {}) {
     localStorage,
     indexedDB,
     crypto: cryptoImpl,
-    navigator: { vibrate: undefined, share: undefined, userAgent: 'node-vm' },
+    navigator: { vibrate: undefined, share: undefined, userAgent: options.userAgent || 'node-vm' },
     location: { href: 'https://fd-manager.local/' },
     history,
     addEventListener(type, fn) { if (!windowListeners.has(type)) windowListeners.set(type, []); windowListeners.get(type).push(fn); },
@@ -306,6 +307,10 @@ function loadApp(options = {}) {
     _listeners: windowListeners
   };
   if (androidHost) window.AndroidHost = androidHost;
+  if (typeof options.tauriInvoke === 'function') {
+    window.isTauri = true;
+    window.__TAURI_INTERNALS__ = { invoke: options.tauriInvoke };
+  }
 
   class MutationObserver {
     constructor(fn) { this.fn = fn; }

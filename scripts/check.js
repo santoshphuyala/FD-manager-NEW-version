@@ -58,7 +58,7 @@ check('generated index.html inline script parses and has no syntax or duplicate 
   const js = m[1];
   new vm.Script(js, { filename: 'index.html:inline-script' });
 
-  for (const rel of ['src/finance-calculators.js', 'src/app.js', 'scripts/build.js', 'scripts/check.js']) {
+  for (const rel of ['src/finance-calculators.js', 'src/auto-backup.js', 'src/app.js', 'scripts/build.js', 'scripts/check.js']) {
     execFileSync(process.execPath, ['--check', path.join(root, rel)], { stdio: 'pipe' });
   }
 
@@ -104,7 +104,11 @@ check('no inline on*= event handlers, legacy ₹ glyph, or removed dead symbols 
   const js = read('src/app.js');
   assert.ok(!/\bon[a-z]+\s*=/i.test(tpl), 'inline on*= handler in template');
   assert.ok(!/<[a-z][a-z0-9-]*\s[^<>]*?\bon(?:click|change|input|submit|keydown|keyup|mouseover|focus|blur|load|error)\s*=/i.test(js), 'inline on*= handler in app.js');
-  assert.ok(!js.includes('₹'), 'stray ₹ currency symbol in app.js (use ₨)');
+  const ab = read('src/auto-backup.js');
+  assert.ok(!/\bfetch\s*\(/.test(ab), 'auto-backup.js must not call fetch()');
+  assert.ok(!/\bXMLHttpRequest\b|\bWebSocket\b|\beval\s*\(|\bnew\s+Function\b/.test(ab), 'unsafe sink in auto-backup.js');
+  assert.ok(!/\binnerHTML\b/.test(ab), 'auto-backup.js should not write innerHTML');
+  assert.ok(!js.includes('₹') && !ab.includes('₹'), 'stray ₹ currency symbol in src/ (use ₨)');
   for (const dead of ['diffDaysJs2', 'liveStatus', 'NAV_GROUPS', 'renderPlannedCalculator', 'diffFields', 'showAudit', 'isDesktopShell']) {
     assert.ok(!new RegExp(`\\b${dead}\\b`).test(js), `dead symbol ${dead} still referenced in app.js`);
   }
@@ -159,8 +163,15 @@ check('desktop Tauri wrapper pins compatible versions and enforces offline navig
   const cargo = read('desktop/Cargo.toml');
   assert.ok(cargo.includes('tauri = { version = "=2.13.1"'), 'tauri version pin changed unexpectedly');
   assert.ok(cargo.includes('tauri-build = { version = "=2.8.1"'), 'tauri-build latest compatible 2.x pin changed unexpectedly');
+  assert.ok(cargo.includes('rfd = '), 'desktop rfd dependency for folder picker missing');
   const libRs = read('desktop/src/lib.rs');
   assert.ok(libRs.includes('on_navigation') && libRs.includes('offline_guard'), 'desktop offline navigation guard missing');
+  assert.ok(libRs.includes('backup::backup_dir') && libRs.includes('backup::pick_backup_dir')
+    && libRs.includes('backup::clear_backup_dir') && libRs.includes('backup::write_backup'),
+    'desktop backup Tauri commands missing from invoke_handler');
+  const backupRs = read('desktop/src/backup.rs');
+  assert.ok(backupRs.includes('app_config_dir'), 'desktop backup folder must persist in app_config_dir');
+  assert.ok(backupRs.includes('fd-manager-auto-backup-'), 'desktop backup filename prefix missing');
   const tauriConf = JSON.parse(read('desktop/tauri.conf.json'));
   assert.equal(tauriConf.app.security.csp, null, 'keep Tauri CSP null to avoid conflicting with HTML meta CSP');
   assert.equal(tauriConf.app.withGlobalTauri, false, 'withGlobalTauri should remain false');
@@ -182,6 +193,7 @@ check('Android wrapper hardens WebView, insets, back navigation, backup rules an
   assert.ok(java.includes('onRenderProcessGone'));
   assert.ok(java.includes('destroyWebView'));
   assert.ok(java.includes('MAX_SAVE_BYTES'));
+  assert.ok(java.includes('writeAutoBackup') && java.includes('AUTO_BACKUP_PREFIX'));
   assert.ok(java.includes('url.getPort() == -1') && java.includes('url.getUserInfo() == null'));
 
   const manifest = read('android/app/src/main/AndroidManifest.xml');

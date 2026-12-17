@@ -3,9 +3,11 @@ package np.fdmanager.test;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -35,6 +37,8 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -42,7 +46,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -53,6 +59,12 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_FILE_CHOOSER = 1001;
     private static final int MAX_SAVE_BYTES = 32 * 1024 * 1024;
     private static final int MAX_SAVE_BASE64_CHARS = ((MAX_SAVE_BYTES + 2) / 3) * 4 + 4096;
+    private static final String AUTO_BACKUP_PREFIX = "fd-manager-auto-backup-";
+    private static final String AUTO_BACKUP_SUFFIX = ".json";
+    private static final int MAX_AUTO_BACKUP_NAME_LEN = 120;
+    private static final int MIN_AUTO_BACKUP_KEEP = 1;
+    private static final int MAX_AUTO_BACKUP_KEEP = 200;
+    private final Object autoBackupLock = new Object();
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -351,6 +363,195 @@ public final class MainActivity extends Activity {
         return type;
     }
 
+    private static final class BackupEntry {
+        final long id;
+        final String name;
+
+        BackupEntry(long id, String name) {
+            this.id = id;
+            this.name = name;
+        }
+    }
+
+    private static boolean isValidAutoBackupFilename(String filename) {
+        if (filename == null) return false;
+        int len = filename.length();
+        if (len < AUTO_BACKUP_PREFIX.length() + 1 + AUTO_BACKUP_SUFFIX.length()
+                || len > MAX_AUTO_BACKUP_NAME_LEN) {
+            return false;
+        }
+        if (!filename.startsWith(AUTO_BACKUP_PREFIX) || !filename.endsWith(AUTO_BACKUP_SUFFIX)) {
+            return false;
+        }
+        if (filename.contains("..")) return false;
+        for (int i = 0; i < len; i++) {
+            char c = filename.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean startsWithJsonObject(byte[] bytes) {
+        for (byte b : bytes) {
+            if (b == ' ' || b == '\t' || b == '\r' || b == '\n') continue;
+            return b == '{';
+        }
+        return false;
+    }
+
+    private static String jsonError(String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("ok", false);
+            obj.put("error", message == null ? "Backup failed" : message);
+            return obj.toString();
+        } catch (Exception ignored) {
+            return "{\"ok\":false,\"error\":\"Backup failed\"}";
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private int writeAutoBackupMediaStore(String filename, byte[] bytes, int keep) throws IOException {
+        String relPath = Environment.DIRECTORY_DOCUMENTS + "/Backups";
+        Uri collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = getContentResolver().insert(collection, values);
+        if (uri == null) throw new IOException("Documents/Backups collection is unavailable");
+        try {
+            try (OutputStream output = getContentResolver().openOutputStream(uri)) {
+                if (output == null) throw new IOException("Could not open backup destination");
+                output.write(bytes);
+                output.flush();
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContentResolver().update(uri, values, null, null);
+        } catch (Exception writeErr) {
+            try {
+                getContentResolver().delete(uri, null, null);
+            } catch (Exception ignored) {
+                // Best-effort removal of incomplete pending entry.
+            }
+            if (writeErr instanceof IOException) throw (IOException) writeErr;
+            throw new IOException(writeErr.getMessage(), writeErr);
+        }
+
+        long writtenId = -1L;
+        try {
+            writtenId = ContentUris.parseId(uri);
+        } catch (Exception ignored) {
+            // Fall back to filename comparison below.
+        }
+
+        List<BackupEntry> entries = new ArrayList<>();
+        String[] projection = {
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME
+        };
+        String selection = "(" + MediaStore.MediaColumns.RELATIVE_PATH + " = ? OR "
+                + MediaStore.MediaColumns.RELATIVE_PATH + " = ?) AND "
+                + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? AND "
+                + MediaStore.MediaColumns.IS_PENDING + " = 0 AND "
+                + MediaStore.MediaColumns.OWNER_PACKAGE_NAME + " = ?";
+        String[] args = {
+                relPath,
+                relPath + "/",
+                AUTO_BACKUP_PREFIX + "%" + AUTO_BACKUP_SUFFIX,
+                getPackageName()
+        };
+        try (Cursor cursor = getContentResolver().query(collection, projection, selection, args, null)) {
+            if (cursor != null) {
+                int idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID);
+                int nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+                while (cursor.moveToNext()) {
+                    if (idCol < 0 || nameCol < 0) break;
+                    long id = cursor.getLong(idCol);
+                    String name = cursor.getString(nameCol);
+                    if (isValidAutoBackupFilename(name)) {
+                        entries.add(new BackupEntry(id, name));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            return 0;
+        }
+
+        if (entries.size() <= keep) return 0;
+        entries.sort((a, b) -> b.name.compareTo(a.name));
+        int pruned = 0;
+        for (int i = keep; i < entries.size(); i++) {
+            BackupEntry entry = entries.get(i);
+            if (entry.id == writtenId || filename.equals(entry.name)) continue;
+            try {
+                Uri itemUri = ContentUris.withAppendedId(collection, entry.id);
+                if (getContentResolver().delete(itemUri, null, null) > 0) {
+                    pruned++;
+                }
+            } catch (Exception ignored) {
+                // Skip locked or non-owned entries without failing the backup.
+            }
+        }
+        return pruned;
+    }
+
+    private int writeAutoBackupLegacy(String filename, byte[] bytes, int keep) throws IOException {
+        File base = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+        if (base == null) throw new IOException("App storage is unavailable");
+        File dir = new File(base, "Backups");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("Could not create Backups directory");
+        }
+        File tmp = new File(dir, ".fdm-backup-" + System.nanoTime() + ".tmp");
+        try {
+            try (OutputStream output = new FileOutputStream(tmp)) {
+                output.write(bytes);
+                output.flush();
+            }
+            File dest = new File(dir, filename);
+            if (dest.exists() && !dest.delete()) {
+                throw new IOException("Could not replace existing backup file");
+            }
+            if (!tmp.renameTo(dest)) {
+                throw new IOException("Could not finalize backup file");
+            }
+        } catch (Exception err) {
+            if (tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+            if (err instanceof IOException) throw (IOException) err;
+            throw new IOException(err.getMessage(), err);
+        }
+
+        File[] files = dir.listFiles();
+        if (files == null) return 0;
+        List<File> backups = new ArrayList<>();
+        for (File file : files) {
+            if (file.isFile() && isValidAutoBackupFilename(file.getName())) {
+                backups.add(file);
+            }
+        }
+        if (backups.size() <= keep) return 0;
+        backups.sort((a, b) -> b.getName().compareTo(a.getName()));
+        int pruned = 0;
+        for (int i = keep; i < backups.size(); i++) {
+            File old = backups.get(i);
+            if (filename.equals(old.getName())) continue;
+            if (old.delete()) {
+                pruned++;
+            }
+        }
+        return pruned;
+    }
+
     private final class LocalWebViewClient extends WebViewClient {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -399,6 +600,56 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public String platform() {
             return "android";
+        }
+
+        @JavascriptInterface
+        public String autoBackupLocation() {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? "Documents/Backups"
+                    : "App Documents/Backups";
+        }
+
+        @JavascriptInterface
+        public String writeAutoBackup(String filename, String content, int keep) {
+            synchronized (autoBackupLock) {
+                try {
+                    if (!isValidAutoBackupFilename(filename)) {
+                        throw new IllegalArgumentException("Invalid auto-backup filename");
+                    }
+                    if (content == null) {
+                        throw new IllegalArgumentException("Backup content is missing");
+                    }
+                    byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+                    if (bytes.length == 0) {
+                        throw new IllegalArgumentException("Backup content is empty");
+                    }
+                    if (bytes.length > MAX_SAVE_BYTES) {
+                        throw new IllegalArgumentException("Backup exceeds the 32 MB limit");
+                    }
+                    if (!startsWithJsonObject(bytes)) {
+                        throw new IllegalArgumentException("Backup content must be a JSON object");
+                    }
+                    int safeKeep = Math.max(MIN_AUTO_BACKUP_KEEP, Math.min(MAX_AUTO_BACKUP_KEEP, keep));
+                    int pruned;
+                    String location;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        pruned = writeAutoBackupMediaStore(filename, bytes, safeKeep);
+                        location = "Documents/Backups";
+                    } else {
+                        pruned = writeAutoBackupLegacy(filename, bytes, safeKeep);
+                        location = "App Documents/Backups";
+                    }
+                    JSONObject out = new JSONObject();
+                    out.put("ok", true);
+                    out.put("filename", filename);
+                    out.put("bytes", bytes.length);
+                    out.put("pruned", pruned);
+                    out.put("location", location);
+                    return out.toString();
+                } catch (Exception e) {
+                    return jsonError(e.getMessage());
+                }
+            }
         }
 
         @JavascriptInterface

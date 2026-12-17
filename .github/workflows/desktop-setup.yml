@@ -75,6 +75,11 @@ jobs:
           mkdir -p desktop/frontend
           cp index.html desktop/frontend/index.html
 
+      - name: Run Rust unit tests
+        working-directory: desktop
+        shell: bash
+        run: cargo test --lib
+
       - name: Build NSIS and WiX setup files
         working-directory: desktop
         shell: bash

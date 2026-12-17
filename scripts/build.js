@@ -24,11 +24,12 @@ function buildHtml() {
 
   const css = read('src/app.css');
   const engine = read('src/finance-calculators.js');
+  const autoBackup = read('src/auto-backup.js');
   let app = read('src/app.js');
   const verRe = /^const APP_VERSION = "[^"]+";/m;
   if (!verRe.test(app)) throw new Error('Missing APP_VERSION declaration in src/app.js');
   app = app.replace(verRe, `const APP_VERSION = ${JSON.stringify(version)};`);
-  const js = engine + '\n' + app;
+  const js = engine + '\n' + autoBackup + '\n' + app;
   let html = read('src/index.template.html');
 
   if (/<\/style>/i.test(css)) throw new Error('src/app.css contains a closing </style> tag');

@@ -9446,7 +9446,7 @@ function importBackupFlow() {
     inp.remove();
     if (!f) return;
     try {
-      if (f.size > 25 * 1024 * 1024) throw new Error("Backup file is larger than 25 MB");
+      if (f.size > 32 * 1024 * 1024) throw new Error("Backup file is larger than 32 MB");
       const txt = await readTextFile(f);
       const raw = JSON.parse(txt.replace(/^\ufeff/, ""));
       if (raw && raw.encrypted) { await restoreEncrypted(raw, f.name); return; }
@@ -9758,8 +9758,8 @@ function attachCertificateFile(file, dep, onDone, opts) {
 /* ===========================================================
    Export / backup / restore / audit
    =========================================================== */
-async function backupJson() {
-  const atts = await Store.attachAll().catch(() => []);
+async function buildBackupData({ includeBlobs = true } = {}) {
+  const atts = includeBlobs ? await Store.attachAll().catch(() => []) : [];
   const runs = await Store.kvGet("interestRuns", []).catch(() => []);
   // profiles keeping the imported grouping intact, so a re-import stays organised
   const profileMap = {};
@@ -9775,10 +9775,9 @@ async function backupJson() {
       status: d.status, notes: d.notes, tags: d.tags, certificates: d.certificates || []
     });
   });
-  const payload = {
+  const brand = S.brand || {};
+  return {
     app: "FD Manager", appVersion: 3,
-    exportedAt: new Date().toISOString(),
-    exportedBs: bsKey(todayBs().y, todayBs().m, todayBs().d),
     developer: "Santosh Phuyal",
     settings: { lang: S.lang, num: S.num, accent: S.accent, memory: S.memory },
     count: S.deps.length,
@@ -9792,10 +9791,21 @@ async function backupJson() {
     rateQuotes: S.rateQuotes || [],
     tdsCerts: S.tdsCerts || [],
     trash: S.trash || [],
-    brand: S.brand || {},
+    brand: includeBlobs ? brand : { ...brand, logo: "" },
     taxRates: S.taxRates || { ...TAX_DEFAULTS },
     aiBench: S.aiBench || null,
     templates: []
+  };
+}
+
+async function backupJson() {
+  const data = await buildBackupData({ includeBlobs: true });
+  const atts = data.attachments || [];
+  const payload = {
+    app: data.app, appVersion: data.appVersion,
+    exportedAt: new Date().toISOString(),
+    exportedBs: bsKey(todayBs().y, todayBs().m, todayBs().d),
+    ...data
   };
   downloadText(JSON.stringify(payload), `fd-manager-backup-${stamp()}.json`, "application/json");
   S.lastExport = new Date().toISOString();
@@ -9906,7 +9916,7 @@ function restoreJson() {
     inp.remove();
     if (!f) return;
     try {
-      if (f.size > 25 * 1024 * 1024) throw new Error("Backup file is larger than 25 MB");
+      if (f.size > 32 * 1024 * 1024) throw new Error("Backup file is larger than 32 MB");
       const txt = await readTextFile(f);
       const data = JSON.parse(txt.replace(/^\ufeff/, ""));
       if (data && data.encrypted) { await restoreEncrypted(data, f.name); return; }
@@ -10094,6 +10104,293 @@ async function logAudit(type, detail, diff) {
 /* ===========================================================
    Settings + PIN lock
    =========================================================== */
+let DesktopBackupBridge = null;
+let AUTO_BACKUP_CTRL = null;
+
+function formatAutoBackupBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+  return Math.max(0.1, n / 1024).toFixed(1) + " KB";
+}
+
+function formatAutoBackupTime(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString();
+  } catch (_err) {
+    return "";
+  }
+}
+
+function formatAutoBackupStatus(st) {
+  const cfg = st.config;
+  if (st.running) {
+    return { cls: "muted", title: L3("ब्याकअप हुँदैछ…", "Backing up…"), detail: L3("कृपया पर्खनुहोस्", "Please wait") };
+  }
+  const lastAt = formatAutoBackupTime(cfg.lastBackupAt);
+  const checkedAt = formatAutoBackupTime(cfg.lastCheckedAt);
+  const loc = cfg.destination === "folder"
+    ? (st.dir || cfg.lastLocation || L3("सिंक फोल्डर", "Sync folder"))
+    : (cfg.destination === "android" ? st.androidLocation : L3("डाउनलोड", "Downloads"));
+
+  if (cfg.lastStatus === "error") {
+    return {
+      cls: "err",
+      title: L3("पछिल्लो स्वतः ब्याकअप असफल भयो", "Last automatic backup failed"),
+      detail: (cfg.lastError || L3("अज्ञात त्रुटि", "Unknown error")) + (lastAt ? " · " + L3("अघिल्लो सफल", "Last saved") + ": " + lastAt : "")
+    };
+  }
+  if (cfg.lastStatus === "needs_folder" || (cfg.enabled && cfg.destination === "folder" && st.dirLoaded && !st.dir)) {
+    return {
+      cls: "warn",
+      title: L3("ब्याकअप फोल्डर छानिएको छैन", "No backup folder chosen"),
+      detail: L3("तल \"फोल्डर छान्नुहोस्\" थिचेर Dropbox वा Google Drive सिंक फोल्डर छान्नुहोस्।", "Click \"Choose folder\" below to pick a Dropbox or Google Drive sync folder.")
+    };
+  }
+  if (cfg.lastStatus === "ok" && lastAt) {
+    const parts = [];
+    if (cfg.lastFilename) parts.push(cfg.lastFilename);
+    if (cfg.lastBytes) parts.push(formatAutoBackupBytes(cfg.lastBytes));
+    parts.push(loc);
+    if (cfg.lastOmittedBlobs) {
+      parts.push(cfg.lastOmittedCount
+        ? L3(`${fmtNum(cfg.lastOmittedCount)} संलग्न फाइल बिना (>32 MB)`, `without ${cfg.lastOmittedCount} attachments (>32 MB)`)
+        : L3("संलग्न फाइल बिना (>32 MB)", "without attachments (>32 MB)"));
+    }
+    if (cfg.lastPruned > 0) {
+      parts.push(L3(`${fmtNum(cfg.lastPruned)} पुरानो हटाइयो`, `pruned ${cfg.lastPruned} old`));
+    }
+    return {
+      cls: cfg.lastOmittedBlobs ? "warn" : "",
+      title: L3("पछिल्लो स्वतः ब्याकअप", "Last auto-backup") + ": " + lastAt,
+      detail: parts.join(" · ")
+    };
+  }
+  if (cfg.lastStatus === "unchanged") {
+    return {
+      cls: "",
+      title: L3("डाटा परिवर्तन भएको छैन — छोडियो", "Up to date — no changes since last backup"),
+      detail: (lastAt ? L3("पछिल्लो बचत", "Last saved") + ": " + lastAt : "") + (checkedAt ? (lastAt ? " · " : "") + L3("जाँच", "Checked") + ": " + checkedAt : "")
+    };
+  }
+  if (cfg.lastStatus === "skipped_empty") {
+    return {
+      cls: "muted",
+      title: L3("ब्याकअप गर्न डाटा छैन", "No data to back up yet"),
+      detail: L3("कम्तीमा एउटा निक्षेप वा परिदृश्य थपेपछि स्वतः ब्याकअप हुनेछ।", "Automatic backups will run once you add a deposit or scenario.")
+    };
+  }
+  return {
+    cls: "muted",
+    title: cfg.enabled
+      ? L3("स्वतः ब्याकअप सक्रिय छ", "Automatic backup enabled")
+      : L3("स्वतः ब्याकअप बन्द छ", "Automatic backup is off"),
+    detail: cfg.enabled
+      ? L3(`लक्ष्य: ${loc} · पछिल्ला ${fmtNum(cfg.keep)} प्रति राखिन्छ`, `Destination: ${loc} · keeps last ${cfg.keep} auto-backups`)
+      : L3("तपाईंको डाटा आवधिक रूपमा JSON फाइलमा स्वतः बचत गर्न खोल्नुहोस्।", "Turn on to periodically save a timestamped JSON snapshot of all app data.")
+  };
+}
+
+function renderAutoBackupCard() {
+  const ctrl = AUTO_BACKUP_CTRL;
+  if (!ctrl) return "";
+  const st = ctrl.getState();
+  const cfg = st.config;
+  const info = formatAutoBackupStatus(st);
+  const isDesktop = st.platform === "tauri";
+  const isAndroid = st.platform === "android";
+  const showFolder = isDesktop || cfg.destination === "folder";
+  const folderText = st.dir
+    ? esc(st.dir)
+    : (isDesktop && !st.dirLoaded ? L3("लोड हुँदैछ…", "Loading…") : L3("कुनै फोल्डर छानिएको छैन", "No folder selected"));
+  const intervals = [
+    [30, L3("हरेक ३० मिनेट", "Every 30 min")],
+    [60, L3("हरेक घण्टा", "Hourly")],
+    [360, L3("हरेक ६ घण्टा", "Every 6 hours")],
+    [1440, L3("दैनिक (२४ घण्टा)", "Daily")]
+  ];
+  const destOptions = [];
+  if (isDesktop) {
+    destOptions.push(`<option value="folder" ${cfg.destination === "folder" ? "selected" : ""}>${L3("सिंक फोल्डर (डेस्कटप)", "Sync folder (desktop)")}</option>`);
+  }
+  if (isAndroid) {
+    destOptions.push(`<option value="android" ${cfg.destination === "android" ? "selected" : ""}>${esc(st.androidLocation)}</option>`);
+  }
+  destOptions.push(`<option value="download" ${cfg.destination === "download" ? "selected" : ""}>${L3("ब्राउजर डाउनलोड", "Browser download")}</option>`);
+  if (!isDesktop) {
+    destOptions.push(`<option value="folder" disabled>${L3("सिंक फोल्डर (डेस्कटप एप मात्र)", "Sync folder (desktop app only)")}</option>`);
+  }
+  const destHint = isDesktop
+    ? L3("Dropbox वा Google Drive for desktop को सिंक फोल्डर छान्दा क्लाउडमा आफैं अपलोड हुन्छ — लगइन वा API key चाहिँदैन।", "Point to a Dropbox or Google Drive for desktop sync folder so it uploads automatically — no sign-in or API keys.")
+    : (isAndroid
+      ? L3(`फाइलहरू सिधै ${st.androidLocation} मा स्वतः बचत हुन्छन्।`, `Files are saved silently to ${st.androidLocation}.`)
+      : L3("साधारण ब्राउजरमा डाउनलोड फोल्डरमा फाइल झर्छ; पुराना फाइल स्वतः हटाउन मिल्दैन।", "In a plain browser, files save via download; older downloads are not auto-deleted."));
+
+  return `
+  <section class="card" id="autoBackupCard">
+    <div class="card-head">
+      <h3>⟳ ${L3("स्वतः ब्याकअप", "Automatic backup")}</h3>
+      <span class="chip ${cfg.enabled ? "active" : "closed"}" id="abChip">${cfg.enabled ? "ON" : "OFF"}</span>
+    </div>
+    <div class="backup-info ${info.cls}" id="abStatus">
+      <b>${esc(info.title)}</b>
+      <span>${esc(info.detail)}</span>
+    </div>
+    <div class="set-row">
+      <div>
+        <b>${L3("स्वतः ब्याकअप खोल्नुहोस्", "Enable automatic backup")}</b>
+        <small>${L3(`पछिल्ला ${fmtNum(cfg.keep)} स्वतः ब्याकअप राखिन्छ; म्यानुअल ब्याकअप कहिल्यै मेटिँदैन।`, `Keeps the last ${cfg.keep} auto-backups; manual backups are never deleted.`)}</small>
+      </div>
+      <label class="switch-field ab-toggle">
+        <input type="checkbox" id="abEnabled" ${cfg.enabled ? "checked" : ""}>
+        <span id="abEnabledLbl">${cfg.enabled ? L3("खुला", "On") : L3("बन्द", "Off")}</span>
+      </label>
+    </div>
+    <div class="set-row">
+      <div>
+        <b>${L3("अन्तराल", "Interval")}</b>
+        <small>${L3("डाटा नबदलिएमा लेखिँदैन", "Skips writing when data is unchanged")}</small>
+      </div>
+      <select class="select sm" id="abInterval">
+        ${intervals.map(([v, label]) => `<option value="${v}" ${cfg.intervalMin === v ? "selected" : ""}>${label}</option>`).join("")}
+      </select>
+    </div>
+    <div class="set-row">
+      <div>
+        <b>${L3("गन्तव्य", "Destination")}</b>
+        <small>${esc(destHint)}</small>
+      </div>
+      <select class="select sm" id="abDest">
+        ${destOptions.join("")}
+      </select>
+    </div>
+    ${showFolder ? `
+    <div class="set-row" id="abFolderRow" ${cfg.destination === "folder" ? "" : "hidden"}>
+      <div>
+        <b>${L3("सिंक फोल्डर", "Sync folder")}</b>
+        <small><code class="ab-path" id="abFolderPath">${folderText}</code></small>
+      </div>
+    </div>` : ""}
+    <div class="ab-actions">
+      ${isDesktop ? `
+      <button class="btn ghost sm" id="abPickDir" type="button" ${cfg.destination === "folder" ? "" : "hidden"}>📁 ${L3("फोल्डर छान्नुहोस्", "Choose folder")}</button>
+      <button class="btn ghost sm" id="abClearDir" type="button" ${cfg.destination === "folder" ? "" : "hidden"} ${st.dir ? "" : "disabled"}>✕ ${L3("फोल्डर हटाउनुहोस्", "Clear folder")}</button>` : ""}
+      <button class="btn primary sm" id="abRunNow" type="button" ${st.running ? "disabled" : ""}>⟳ ${L3("अहिले ब्याकअप गर्नुहोस्", "Back up now")}</button>
+    </div>
+    <p class="hint">${L3("स्वतः ब्याकअप इन्क्रिप्ट नभएको v3 JSON फाइल हो (पिन ह्यास समावेश हुँदैन)। ३२ MB भन्दा ठूलो भएमा संलग्न फाइल बिना पुनः प्रयास गरिन्छ।", "Auto-backups are plain v3 JSON snapshots (PIN hashes excluded). Snapshots over 32 MB retry without heavy attachments.")}</p>
+  </section>`;
+}
+
+function updateAutoBackupUi(root) {
+  const ctrl = AUTO_BACKUP_CTRL;
+  if (!ctrl) return;
+  const scope = root || (typeof document !== "undefined" ? document : null);
+  const card = scope ? $("#autoBackupCard", scope) : null;
+  if (!card) return;
+  const st = ctrl.getState();
+  const cfg = st.config;
+  const info = formatAutoBackupStatus(st);
+  const chip = $("#abChip", card);
+  if (chip) {
+    chip.className = "chip " + (cfg.enabled ? "active" : "closed");
+    chip.textContent = cfg.enabled ? "ON" : "OFF";
+  }
+  const statusEl = $("#abStatus", card);
+  if (statusEl) {
+    statusEl.className = "backup-info" + (info.cls ? " " + info.cls : "");
+    statusEl.innerHTML = `<b>${esc(info.title)}</b><span>${esc(info.detail)}</span>`;
+  }
+  const enabledEl = $("#abEnabled", card);
+  if (enabledEl) enabledEl.checked = cfg.enabled;
+  const enabledLbl = $("#abEnabledLbl", card);
+  if (enabledLbl) enabledLbl.textContent = cfg.enabled ? L3("खुला", "On") : L3("बन्द", "Off");
+  const intervalEl = $("#abInterval", card);
+  if (intervalEl) intervalEl.value = String(cfg.intervalMin);
+  const destEl = $("#abDest", card);
+  if (destEl) destEl.value = cfg.destination;
+  const isFolder = cfg.destination === "folder";
+  const folderRow = $("#abFolderRow", card);
+  if (folderRow) folderRow.hidden = !isFolder;
+  const folderPath = $("#abFolderPath", card);
+  if (folderPath) {
+    folderPath.textContent = st.dir || (st.platform === "tauri" && !st.dirLoaded
+      ? L3("लोड हुँदैछ…", "Loading…")
+      : L3("कुनै फोल्डर छानिएको छैन", "No folder selected"));
+  }
+  const pickBtn = $("#abPickDir", card);
+  if (pickBtn) pickBtn.hidden = !isFolder;
+  const clearBtn = $("#abClearDir", card);
+  if (clearBtn) {
+    clearBtn.hidden = !isFolder;
+    clearBtn.disabled = !st.dir || st.running;
+  }
+  const runBtn = $("#abRunNow", card);
+  if (runBtn) runBtn.disabled = st.running;
+}
+
+function wireAutoBackupCard(view) {
+  const ctrl = AUTO_BACKUP_CTRL;
+  if (!ctrl) return;
+  const enabledEl = $("#abEnabled", view);
+  if (enabledEl) enabledEl.onchange = e => {
+    ctrl.setEnabled(Boolean(e.target.checked));
+    updateAutoBackupUi(view);
+  };
+  const intervalEl = $("#abInterval", view);
+  if (intervalEl) intervalEl.onchange = e => {
+    ctrl.setIntervalMin(Number(e.target.value));
+    updateAutoBackupUi(view);
+  };
+  const destEl = $("#abDest", view);
+  if (destEl) destEl.onchange = e => {
+    ctrl.setDestination(e.target.value);
+    updateAutoBackupUi(view);
+  };
+  const pickBtn = $("#abPickDir", view);
+  if (pickBtn) pickBtn.onclick = async () => {
+    try {
+      const picked = await ctrl.pickDir();
+      if (picked) toast(L3("ब्याकअप फोल्डर सुरक्षित गरियो", "Backup folder saved"), { type: "success" });
+    } catch (err) {
+      toast((err && err.message) ? err.message : String(err), { type: "error" });
+    }
+    updateAutoBackupUi(view);
+  };
+  const clearBtn = $("#abClearDir", view);
+  if (clearBtn) clearBtn.onclick = async () => {
+    try {
+      await ctrl.clearDir();
+      toast(L3("ब्याकअप फोल्डर हटाइयो", "Backup folder cleared"), { type: "info" });
+    } catch (err) {
+      toast((err && err.message) ? err.message : String(err), { type: "error" });
+    }
+    updateAutoBackupUi(view);
+  };
+  const runBtn = $("#abRunNow", view);
+  if (runBtn) runBtn.onclick = async () => {
+    updateAutoBackupUi(view);
+    const res = await ctrl.run({ manual: true });
+    updateAutoBackupUi(view);
+    if (res && res.ok && !res.skipped) {
+      toast(
+        L3("स्वतः ब्याकअप सुरक्षित भयो", "Backup saved") + " · " + res.filename
+          + (res.omittedBlobs ? " (" + L3("संलग्न फाइल बिना", "without attachments") + ")" : ""),
+        { type: res.omittedBlobs ? "info" : "success" }
+      );
+    } else if (res && res.reason === "needs_folder") {
+      toast(L3("पहिले ब्याकअप फोल्डर छान्नुहोस्", "Choose a backup folder first"), { type: "error" });
+    } else if (res && !res.ok) {
+      toast(L3("ब्याकअप असफल भयो: ", "Backup failed: ") + (res.error || "error"), { type: "error" });
+    }
+  };
+  const st = ctrl.getState();
+  if (st.platform === "tauri" && !st.dirLoaded) {
+    ctrl.refreshDir().then(() => updateAutoBackupUi(view)).catch(() => {});
+  }
+}
+
 function renderSettings(view) {
   const lastExp = S.lastExport ? new Date(S.lastExport) : null;
   const daysSince = lastExp ? Math.floor((Date.now() - lastExp.getTime()) / 86400000) : null;
@@ -10182,6 +10479,8 @@ function renderSettings(view) {
     </div>
     <p class="hint">${LANG === "ne" ? "ब्याकअप फाइलमा सबै निक्षेप रहन्छ — यसलाई इमेल, गुगल ड्राइभ वा मेमोरी कार्डमा राख्नुहोस्।" : "The backup file contains every deposit — keep it in email, Drive or an SD card."}</p>
   </section>
+
+  ${renderAutoBackupCard()}
 
   <section class="card">
     <div class="card-head"><h3>▤ ${LANG === "ne" ? "डाटा" : "Data"}</h3></div>
@@ -10307,6 +10606,7 @@ function renderSettings(view) {
   $("#bXls").onclick = () => exportExcel();
   $("#bCsv").onclick = () => exportCsv();
   $("#bPdf").onclick = () => exportPdfList();
+  wireAutoBackupCard(view);
   const bmGet = k => ({
     min: parseFloat(toEnDigits($(`#bm_${k}_min`, view).value)),
     max: parseFloat(toEnDigits($(`#bm_${k}_max`, view).value))
@@ -10832,6 +11132,7 @@ async function boot() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); go("deposits"); setTimeout(() => { const q = $("#qInput"); if (q) q.focus(); }, 60); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); openQuickEntry(); }
   });
+  if (AUTO_BACKUP_CTRL) AUTO_BACKUP_CTRL.start();
 }
 if (typeof document !== "undefined" && document.readyState && document.readyState !== "loading") {
   boot();
@@ -10883,4 +11184,72 @@ if (typeof document !== "undefined" && document.readyState && document.readyStat
 
   // hardware back button → unified popstate handler closes modals & drawer
   document.documentElement.classList.add("on-android");
+})();
+
+/* ===========================================================
+   Tauri desktop backup bridge (gated to non-mobile desktop builds).
+   Uses Tauri's IPC invoke helper without enabling withGlobalTauri or
+   accepting filesystem paths from page code.
+   =========================================================== */
+(function () {
+  function getTauriInvoke() {
+    if (typeof window === "undefined") return null;
+    if (typeof window.AndroidHost !== "undefined") return null;
+    const ua = (typeof navigator !== "undefined" && navigator.userAgent) ? navigator.userAgent : "";
+    if (/Android|iPhone|iPad|iPod/i.test(ua)) return null;
+    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function") {
+      return window.__TAURI__.core.invoke;
+    }
+    if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
+      return window.__TAURI_INTERNALS__.invoke;
+    }
+    return null;
+  }
+
+  DesktopBackupBridge = Object.freeze({
+    isAvailable: () => getTauriInvoke() !== null,
+    backupDir: () => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.resolve(null);
+      return invoke("backup_dir");
+    },
+    pickBackupDir: () => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.reject(new Error("Desktop folder picker unavailable"));
+      return invoke("pick_backup_dir");
+    },
+    clearBackupDir: () => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.resolve();
+      return invoke("clear_backup_dir");
+    },
+    writeBackup: (filename, content, keep) => {
+      const invoke = getTauriInvoke();
+      if (!invoke) return Promise.reject(new Error("Desktop backup bridge unavailable"));
+      return invoke("write_backup", { filename, content, keep });
+    }
+  });
+
+  if (typeof AUTO_BACKUP !== "undefined" && AUTO_BACKUP && typeof AUTO_BACKUP.createController === "function") {
+    AUTO_BACKUP_CTRL = AUTO_BACKUP.createController({
+      getStorage: () => LS,
+      getTauri: () => (DesktopBackupBridge.isAvailable() ? DesktopBackupBridge : null),
+      getAndroid: () => (typeof window !== "undefined" && window.AndroidHost ? window.AndroidHost : null),
+      buildData: opts => buildBackupData(opts),
+      getExportedBs: () => bsKey(todayBs().y, todayBs().m, todayBs().d),
+      isReady: () => Boolean(S && S.ready),
+      download: (text, filename, mime) => downloadText(text, filename, mime),
+      onSuccess: res => {
+        S.lastExport = res.exportedAt;
+        Store.kvSet("lastExport", S.lastExport).catch(() => {});
+        logAudit("auto_backup", `${res.filename}${res.omittedBlobs ? " (no blobs)" : ""}`).catch(() => {});
+      },
+      onChange: () => {
+        if (typeof document !== "undefined" && $("#autoBackupCard")) {
+          updateAutoBackupUi();
+        }
+      }
+    });
+    if (S && S.ready) AUTO_BACKUP_CTRL.start();
+  }
 })();
